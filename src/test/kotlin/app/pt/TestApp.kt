@@ -2,6 +2,7 @@ package app.pt
 
 import app.pt.auth.DevTokenVerifier
 import app.pt.config.AppConfig
+import app.pt.credits.CreditService
 import app.pt.config.AuthMode
 import app.pt.config.DatabaseUrl
 import app.pt.db.Database
@@ -52,12 +53,13 @@ class TestApp : AutoCloseable {
         database.migrate(cleanFirst = true)
 
         val users = UserService(database.dsl)
-        val relationships = RelationshipService(database.dsl, users)
+        val credits = CreditService(database.dsl, clock)
+        val relationships = RelationshipService(database.dsl, users, credits)
         val invites = InviteService(database.dsl, relationships, "ptapp://invite")
-        sessions = SessionService(database.dsl, relationships, clock)
+        sessions = SessionService(database.dsl, relationships, credits, clock)
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
-            ProgramService(database.dsl), WorkoutService(database.dsl),
+            ProgramService(database.dsl), WorkoutService(database.dsl), credits,
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"
     }

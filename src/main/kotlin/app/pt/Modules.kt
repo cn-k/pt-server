@@ -5,6 +5,7 @@ import app.pt.auth.FirebaseTokenVerifier
 import app.pt.auth.TokenVerifier
 import app.pt.config.AppConfig
 import app.pt.config.AuthMode
+import app.pt.credits.CreditService
 import app.pt.db.Database
 import app.pt.programs.ProgramService
 import app.pt.programs.WorkoutService
@@ -29,11 +30,12 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
         }
     }
     single { UserService(get()) }
-    single { RelationshipService(get(), get()) }
+    single { CreditService(get(), get()) }
+    single { RelationshipService(get(), get(), get()) }
     single { InviteService(get(), get(), config.inviteLinkBase) }
-    single { SessionService(get(), get(), get()) }
+    single { SessionService(get(), get(), get(), get()) }
     single { ProgramService(get()) }
     single { WorkoutService(get()) }
-    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { Jobs(get()) }
 }

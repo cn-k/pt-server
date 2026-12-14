@@ -80,6 +80,12 @@ Tüm `/api` istekleri `Authorization: Bearer <token>` başlığı ister. Zamanla
 | POST | `/api/sessions` | Ders isteği (aşağıya bakın) |
 | POST | `/api/sessions/{id}/respond` | `{ "accept": true }`; seri isteğiyse tüm seriye uygulanır |
 | POST | `/api/sessions/{id}/cancel` | `{ "scope": "this" \| "following", "reason": "..." }` |
+| POST | `/api/sessions/{id}/attendance` | Hoca yoklama: `{ "attended": false }` gelmedi, `true` geldi (ders başladıktan sonra) |
+| GET / PUT | `/api/me/policy` | Hocanın iptal ve gelmeme kuralı: `{ "cancelWindowHours": 12, "lateCancelBurns": true, "noShowBurns": true }` |
+| GET | `/api/relationships/{id}/credits` | Paketler, kalan hak, paketsiz dersler, kurallar ve hak geçmişi |
+| POST | `/api/relationships/{id}/packages` | Hoca paket ekler: `{ "credits": 10, "expiresOn": "2027-03-01", "price": 5000, "note": "..." }` |
+| POST | `/api/packages/{id}/adjust` | Elle düzeltme: `{ "amount": 1, "note": "Hediye ders" }` (eksi de olabilir) |
+| POST | `/api/packages/{id}/close` | Paketi kapatır; yapılmamış derslere ayrılan haklar geri alınır |
 | GET | `/api/exercises` | Egzersiz kütüphanesi (genel + kendi eklediklerim) |
 | POST | `/api/exercises` | `{ "name": "...", "measureType": "weight_reps" \| "reps" \| "time" }` |
 | GET | `/api/programs` | Programlarım (gün ve egzersiz sayılarıyla) |
@@ -125,3 +131,13 @@ src/main/resources/db/migration/   Flyway SQL dosyaları (jOOQ sınıfları da b
 ```
 
 Yeni tablo veya kolon için `V2__aciklama.sql` gibi yeni bir migrasyon dosyası ekleyin; mevcut dosyaları değiştirmeyin.
+
+## Paket ve ders hakkı kuralları
+
+- Paket hoca ile öğrenci arasındaki bağlantıya aittir. Hoca ekler, öğrenci görür.
+- Ders onaylanınca paketten 1 hak **ayrılır**, ders yapılınca **kullanılır**. Ders süresi ne olursa olsun 1 ders = 1 hak.
+- Birden fazla paket varsa önce son kullanma tarihi en yakın olan kullanılır. Paket, eklendiği günden ve son kullanma tarihine kadar olan dersleri karşılar.
+- Hak yetmezse ders "paketsiz" kalır. Yeni paket eklenince ya da bir hak iade edilince sıradaki paketsiz derse otomatik geçer.
+- İptal: hocanın iptali ve süresi içindeki öğrenci iptali hakkı iade eder. Öğrencinin geç iptali, hoca öyle ayarladıysa hakkı yakar.
+- Gelmedi: hoca yoklamada işaretler; kurala göre hak yanar veya iade edilir. Yanlış işaretleme "geldi" ile düzeltilir.
+- Bağlantı bitince gelecekteki derslerin hakları her durumda iade edilir. Kalan haklar eski bağlantının paketinde kalır; hoca isterse paketi kapatır.

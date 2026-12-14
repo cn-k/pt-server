@@ -1,0 +1,531 @@
+package app.pt.credits
+
+import app.pt.api.badRequest
+import app.pt.api.conflict
+import app.pt.api.forbidden
+import app.pt.api.notFound
+import app.pt.db.generated.Tables.PACKAGES
+import app.pt.db.generated.Tables.PACKAGE_LEDGER
+import app.pt.db.generated.Tables.RELATIONSHIPS
+import app.pt.db.generated.Tables.SESSIONS
+import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
+import app.pt.db.generated.Tables.TRAINER_SETTINGS
+import app.pt.db.generated.tables.records.PackagesRecord
+import app.pt.db.generated.tables.records.RelationshipsRecord
+import app.pt.sessions.SessionRules
+import app.pt.users.User
+import org.jooq.DSLContext
+import org.jooq.impl.DSL
+import java.math.BigDecimal
+import java.time.Clock
+import java.time.Duration
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.util.UUID
+
+object CreditState {
+    const val NONE = "none"
+    const val RESERVED = "reserved"
+    const val CONSUMED = "consumed"
+    const val BURNED = "burned"
+
+    /** Paketten hak tutan durumlar. */
+    val HOLDING = listOf(RESERVED, CONSUMED, BURNED)
+}
+
+object LedgerKind {
+    const val RESERVE = "reserve"
+    const val CONSUME = "consume"
+    const val RELEASE = "release"
+    const val BURN = "burn"
+    const val ADJUST = "adjust"
+}
+
+object PackageStatus {
+    const val ACTIVE = "active"
+    const val CLOSED = "closed"
+}
+
+/** Hocanın iptal ve gelmeme kuralları. */
+data class CreditPolicy(
+    /** Dersten bu kadar saat öncesinden sonra yapılan öğrenci iptali "geç iptal" sayılır. */
+    val cancelWindowHours: Int,
+    val lateCancelBurns: Boolean,
+    val noShowBurns: Boolean,
+)
+
+data class UpdatePolicyRequest(
+    val cancelWindowHours: Int? = null,
+    val lateCancelBurns: Boolean? = null,
+    val noShowBurns: Boolean? = null,
+)
+
+data class CreatePackageRequest(
+    val credits: Int?,
+    val expiresOn: LocalDate? = null,
+    val price: BigDecimal? = null,
+    val note: String? = null,
+)
+
+data class AdjustPackageRequest(val amount: Int?, val note: String? = null)
+
+data class PackageView(
+    val id: UUID,
+    val totalCredits: Int,
+    /** Elle yapılan düzeltmelerin toplamı (hediye ders +1, hatalı giriş -1 gibi). */
+    val adjustments: Int,
+    val reserved: Int,
+    val consumed: Int,
+    val burned: Int,
+    val remaining: Int,
+    val expiresOn: LocalDate?,
+    val expired: Boolean,
+    val status: String,
+    val price: BigDecimal?,
+    val note: String?,
+    val createdAt: OffsetDateTime,
+    val closedAt: OffsetDateTime?,
+)
+
+data class LedgerEntryView(
+    val id: UUID,
+    val packageId: UUID,
+    val kind: String,
+    /** Kalan hakka etkisi: rezerve -1, iade +1, düzeltme ±n. Rezerve hakkın kullanılması veya yanması 0. */
+    val amount: Int,
+    val note: String?,
+    val sessionId: UUID?,
+    val sessionStartsAt: OffsetDateTime?,
+    val createdAt: OffsetDateTime,
+)
+
+data class CreditSummary(
+    val relationshipId: UUID,
+    val myRole: String,
+    val policy: CreditPolicy,
+    /** Kullanılabilir (aktif ve süresi dolmamış) paketlerdeki kalan hak. */
+    val remaining: Int,
+    val reserved: Int,
+    /** Paketten karşılanmayan planlı dersler. */
+    val uncoveredUpcoming: Int,
+    /** Paketten karşılanmadan yapılmış dersler. */
+    val uncoveredPast: Int,
+    val packages: List<PackageView>,
+    val history: List<LedgerEntryView>,
+)
+
+/**
+ * Paket ve ders hakkı mantığı. Hak iki aşamalıdır: ders onaylanınca paketten ayrılır (reserved),
+ * ders yapılınca kullanılır (consumed). İptal ve gelmemede hocanın kuralına göre iade edilir veya yanar.
+ *
+ * Bir paket, oluşturulduğu günden (ve varsa son kullanma tarihine kadar) olan dersleri karşılar.
+ * Birden fazla paket varsa önce son kullanma tarihi en yakın olan kullanılır.
+ */
+class CreditService(
+    private val dsl: DSLContext,
+    private val clock: Clock = Clock.systemUTC(),
+) {
+    private val zone = SessionRules.ZONE
+
+    // ---- Kurallar ----
+
+    fun policy(trainerId: UUID, tx: DSLContext = dsl): CreditPolicy {
+        val row = tx.selectFrom(TRAINER_SETTINGS).where(TRAINER_SETTINGS.TRAINER_ID.eq(trainerId)).fetchOne()
+        return if (row == null) DEFAULT_POLICY else CreditPolicy(row.cancelWindowHours, row.lateCancelBurns, row.noShowBurns)
+    }
+
+    fun updatePolicy(me: User, body: UpdatePolicyRequest): CreditPolicy {
+        val current = policy(me.id)
+        val next = CreditPolicy(
+            cancelWindowHours = body.cancelWindowHours ?: current.cancelWindowHours,
+            lateCancelBurns = body.lateCancelBurns ?: current.lateCancelBurns,
+            noShowBurns = body.noShowBurns ?: current.noShowBurns,
+        )
+        if (next.cancelWindowHours !in 0..MAX_CANCEL_WINDOW_HOURS) {
+            throw badRequest("invalid_cancel_window", "İptal süresi 0 ile $MAX_CANCEL_WINDOW_HOURS saat arasında olmalı")
+        }
+        dsl.insertInto(TRAINER_SETTINGS)
+            .set(TRAINER_SETTINGS.TRAINER_ID, me.id)
+            .set(TRAINER_SETTINGS.CANCEL_WINDOW_HOURS, next.cancelWindowHours)
+            .set(TRAINER_SETTINGS.LATE_CANCEL_BURNS, next.lateCancelBurns)
+            .set(TRAINER_SETTINGS.NO_SHOW_BURNS, next.noShowBurns)
+            .onConflict(TRAINER_SETTINGS.TRAINER_ID)
+            .doUpdate()
+            .set(TRAINER_SETTINGS.CANCEL_WINDOW_HOURS, next.cancelWindowHours)
+            .set(TRAINER_SETTINGS.LATE_CANCEL_BURNS, next.lateCancelBurns)
+            .set(TRAINER_SETTINGS.NO_SHOW_BURNS, next.noShowBurns)
+            .execute()
+        return next
+    }
+
+    /** Öğrenci şimdi iptal ederse hakkı yanar mı? */
+    fun isLateCancel(policy: CreditPolicy, startsAt: OffsetDateTime): Boolean =
+        policy.lateCancelBurns &&
+            Duration.between(clock.instant(), startsAt.toInstant()) < Duration.ofHours(policy.cancelWindowHours.toLong())
+
+    // ---- Paketler ----
+
+    fun summary(me: User, relationshipId: UUID): CreditSummary {
+        val rel = loadForParty(me, relationshipId)
+        val packages = packageViews(dsl, rel.id)
+        val usable = packages.filter { it.status == PackageStatus.ACTIVE && !it.expired }
+
+        val uncovered = dsl.select(SESSIONS.STATUS, DSL.count())
+            .from(SESSION_PARTICIPANTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
+            .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(rel.id))
+            .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.NONE))
+            .and(SESSIONS.STATUS.`in`(STATUS_SCHEDULED, STATUS_COMPLETED))
+            .groupBy(SESSIONS.STATUS)
+            .fetchMap(SESSIONS.STATUS, DSL.count())
+
+        val history = dsl.select(PACKAGE_LEDGER.asterisk(), SESSIONS.STARTS_AT)
+            .from(PACKAGE_LEDGER)
+            .join(PACKAGES).on(PACKAGES.ID.eq(PACKAGE_LEDGER.PACKAGE_ID))
+            .leftJoin(SESSIONS).on(SESSIONS.ID.eq(PACKAGE_LEDGER.SESSION_ID))
+            .where(PACKAGES.RELATIONSHIP_ID.eq(rel.id))
+            .orderBy(PACKAGE_LEDGER.CREATED_AT.desc(), PACKAGE_LEDGER.ID)
+            .limit(HISTORY_LIMIT)
+            .fetch { r ->
+                val e = r.into(PACKAGE_LEDGER)
+                LedgerEntryView(
+                    id = e.id,
+                    packageId = e.packageId,
+                    kind = e.kind,
+                    amount = e.amount,
+                    note = e.note,
+                    sessionId = e.sessionId,
+                    sessionStartsAt = r.get(SESSIONS.STARTS_AT)?.atZoneSameInstant(zone)?.toOffsetDateTime(),
+                    createdAt = e.createdAt,
+                )
+            }
+
+        return CreditSummary(
+            relationshipId = rel.id,
+            myRole = if (rel.trainerId == me.id) "trainer" else "student",
+            policy = policy(rel.trainerId),
+            remaining = usable.sumOf { it.remaining },
+            reserved = packages.sumOf { it.reserved },
+            uncoveredUpcoming = uncovered[STATUS_SCHEDULED] ?: 0,
+            uncoveredPast = uncovered[STATUS_COMPLETED] ?: 0,
+            packages = packages,
+            history = history,
+        )
+    }
+
+    /** İlişkilerin kullanılabilir kalan hakları (bağlantı listesinde göstermek için). Paketi olmayan ilişki listede yer almaz. */
+    fun remainingByRelationship(relationshipIds: Collection<UUID>): Map<UUID, Int> {
+        if (relationshipIds.isEmpty()) return emptyMap()
+        return relationshipIds.associateWith { id ->
+            packageViews(dsl, id).takeIf { it.isNotEmpty() }
+                ?.filter { it.status == PackageStatus.ACTIVE && !it.expired }
+                ?.sumOf { it.remaining }
+        }.filterValues { it != null }.mapValues { it.value!! }
+    }
+
+    fun createPackage(me: User, relationshipId: UUID, body: CreatePackageRequest): CreditSummary {
+        val rel = loadForParty(me, relationshipId)
+        if (rel.trainerId != me.id) throw forbidden("Paketi sadece hoca ekleyebilir")
+        if (rel.status != "active") throw conflict("not_active", "Bu bağlantı aktif değil")
+        val credits = body.credits ?: throw badRequest("invalid_credits", "Ders sayısı gerekli")
+        if (credits !in 1..MAX_PACKAGE_CREDITS) throw badRequest("invalid_credits", "Ders sayısı 1 ile $MAX_PACKAGE_CREDITS arasında olmalı")
+        if (body.expiresOn != null && body.expiresOn.isBefore(today())) {
+            throw badRequest("invalid_expiry", "Son kullanma tarihi geçmişte olamaz")
+        }
+        if (body.price != null && (body.price.signum() < 0 || body.price.scale() > 2 || body.price >= BigDecimal("100000000"))) {
+            throw badRequest("invalid_price", "Fiyat geçerli bir tutar olmalı")
+        }
+        val note = cleanNote(body.note)
+
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            lockRelationship(tx, rel.id)
+            tx.insertInto(PACKAGES)
+                .set(PACKAGES.ID, UUID.randomUUID())
+                .set(PACKAGES.RELATIONSHIP_ID, rel.id)
+                .set(PACKAGES.TOTAL_CREDITS, credits)
+                .set(PACKAGES.EXPIRES_ON, body.expiresOn)
+                .set(PACKAGES.STATUS, PackageStatus.ACTIVE)
+                .set(PACKAGES.PRICE, body.price)
+                .set(PACKAGES.NOTE, note)
+                .set(PACKAGES.CREATED_AT, now())
+                .execute()
+            allocateLocked(tx, rel.id, me.id)
+        }
+        return summary(me, rel.id)
+    }
+
+    fun adjust(me: User, packageId: UUID, body: AdjustPackageRequest): CreditSummary {
+        val (pkg, rel) = loadPackageForTrainer(me, packageId)
+        val amount = body.amount ?: throw badRequest("invalid_amount", "Miktar gerekli")
+        if (amount == 0 || amount !in -MAX_PACKAGE_CREDITS..MAX_PACKAGE_CREDITS) {
+            throw badRequest("invalid_amount", "Miktar 0 olamaz ve en fazla $MAX_PACKAGE_CREDITS olabilir")
+        }
+        if (pkg.status != PackageStatus.ACTIVE) throw conflict("package_closed", "Kapatılmış pakette düzeltme yapılamaz")
+        val note = cleanNote(body.note)
+
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            lockRelationship(tx, rel.id)
+            val remaining = packageViews(tx, rel.id).single { it.id == pkg.id }.remaining
+            if (remaining + amount < 0) {
+                throw conflict("insufficient_credits", "Pakette düşülecek kadar boş hak yok (kalan: $remaining)")
+            }
+            ledger(tx, pkg.id, null, LedgerKind.ADJUST, amount, note, me.id)
+            allocateLocked(tx, rel.id, me.id)
+        }
+        return summary(me, rel.id)
+    }
+
+    /** Paketi kapatır: kalan haklar artık kullanılmaz, henüz yapılmamış derslerdeki rezerveler iade edilir. */
+    fun close(me: User, packageId: UUID, body: AdjustPackageRequest?): CreditSummary {
+        val (pkg, rel) = loadPackageForTrainer(me, packageId)
+        if (pkg.status != PackageStatus.ACTIVE) throw conflict("package_closed", "Paket zaten kapatılmış")
+        val note = cleanNote(body?.note) ?: "Paket kapatıldı"
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            lockRelationship(tx, rel.id)
+            tx.update(PACKAGES)
+                .set(PACKAGES.STATUS, PackageStatus.CLOSED)
+                .set(PACKAGES.CLOSED_AT, now())
+                .where(PACKAGES.ID.eq(pkg.id))
+                .execute()
+            val reserved = tx.select(SESSION_PARTICIPANTS.SESSION_ID, SESSION_PARTICIPANTS.STUDENT_ID)
+                .from(SESSION_PARTICIPANTS)
+                .where(SESSION_PARTICIPANTS.PACKAGE_ID.eq(pkg.id))
+                .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.RESERVED))
+                .fetch()
+            for (r in reserved) {
+                setState(tx, r.value1(), r.value2(), CreditState.NONE, null)
+                ledger(tx, pkg.id, r.value1(), LedgerKind.RELEASE, 1, note, me.id)
+            }
+            allocateLocked(tx, rel.id, me.id)
+        }
+        return summary(me, rel.id)
+    }
+
+    // ---- Ders olayları (SessionService ve RelationshipService çağırır, kendi işlemleri içinde) ----
+
+    /** Paketsiz planlı ve yapılmış derslere uygun paketlerden hak ayırır. */
+    fun allocate(tx: DSLContext, relationshipIds: Collection<UUID?>, actorId: UUID?) {
+        for (id in relationshipIds.filterNotNull().distinct().sorted()) {
+            lockRelationship(tx, id)
+            allocateLocked(tx, id, actorId)
+        }
+    }
+
+    /** Ders yapıldı: rezerve haklar kullanılır, paketsiz kalanlar için paket aranır. */
+    fun onCompleted(tx: DSLContext, sessionIds: Collection<UUID>) {
+        if (sessionIds.isEmpty()) return
+        val rows = participants(tx, sessionIds)
+        for (p in rows.filter { it.state == CreditState.RESERVED || it.state == CreditState.BURNED }) {
+            setState(tx, p.sessionId, p.studentId, CreditState.CONSUMED, p.packageId)
+            ledger(tx, p.packageId!!, p.sessionId, LedgerKind.CONSUME, 0, null, null)
+        }
+        allocate(tx, rows.filter { it.state == CreditState.NONE }.map { it.relationshipId }, null)
+    }
+
+    /**
+     * Dersler iptal edildi. Öğrencinin hocanın süresi içinde yaptığı geç iptalde (hoca öyle ayarladıysa) hak yanar,
+     * diğer durumlarda iade edilir ve sıradaki paketsiz derse aktarılır.
+     */
+    fun onCancelled(tx: DSLContext, sessionIds: Collection<UUID>, cancelledBy: UUID, burnAllowed: Boolean = true) {
+        if (sessionIds.isEmpty()) return
+        val sessions = tx.selectFrom(SESSIONS).where(SESSIONS.ID.`in`(sessionIds)).fetch().associateBy { it.id }
+        val rows = participants(tx, sessionIds).filter { it.state != CreditState.NONE }
+        val policies = mutableMapOf<UUID, CreditPolicy>()
+        for (p in rows) {
+            val session = sessions.getValue(p.sessionId)
+            val policy = policies.getOrPut(session.trainerId) { policy(session.trainerId, tx) }
+            val burn = burnAllowed && cancelledBy != session.trainerId && p.state == CreditState.RESERVED &&
+                isLateCancel(policy, session.startsAt)
+            if (burn) {
+                setState(tx, p.sessionId, p.studentId, CreditState.BURNED, p.packageId)
+                ledger(tx, p.packageId!!, p.sessionId, LedgerKind.BURN, 0, "Geç iptal", cancelledBy)
+            } else {
+                release(tx, p, "İptal", cancelledBy)
+            }
+        }
+        allocate(tx, rows.map { it.relationshipId }, cancelledBy)
+    }
+
+    /** Öğrenci derse gelmedi: hocanın kuralına göre hak yanar veya iade edilir. */
+    fun onNoShow(tx: DSLContext, sessionId: UUID, trainerId: UUID) {
+        val policy = policy(trainerId, tx)
+        val rows = participants(tx, listOf(sessionId)).filter { it.state != CreditState.NONE }
+        for (p in rows) {
+            if (policy.noShowBurns) {
+                if (p.state != CreditState.BURNED) {
+                    setState(tx, p.sessionId, p.studentId, CreditState.BURNED, p.packageId)
+                    ledger(tx, p.packageId!!, p.sessionId, LedgerKind.BURN, 0, "Gelmedi", trainerId)
+                }
+            } else {
+                release(tx, p, "Gelmedi, hak iade edildi", trainerId)
+            }
+        }
+        allocate(tx, rows.map { it.relationshipId }, trainerId)
+    }
+
+    private fun release(tx: DSLContext, p: Participant, note: String, actorId: UUID?) {
+        setState(tx, p.sessionId, p.studentId, CreditState.NONE, null)
+        // Kullanılmış veya yanmış hak da iade edilirse kalan hakka +1 döner.
+        ledger(tx, p.packageId!!, p.sessionId, LedgerKind.RELEASE, 1, note, actorId)
+    }
+
+    // ---- İç ----
+
+    private data class Participant(
+        val sessionId: UUID,
+        val studentId: UUID,
+        val relationshipId: UUID?,
+        val packageId: UUID?,
+        val state: String,
+    )
+
+    private fun participants(tx: DSLContext, sessionIds: Collection<UUID>): List<Participant> =
+        tx.selectFrom(SESSION_PARTICIPANTS)
+            .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(sessionIds))
+            .forUpdate()
+            .fetch { Participant(it.sessionId, it.studentId, it.relationshipId, it.packageId, it.creditState) }
+
+    private fun allocateLocked(tx: DSLContext, relationshipId: UUID, actorId: UUID?) {
+        // Süresi dolmuş paket de son kullanma tarihinden önceki dersleri karşılayabilir; tarih kontrolü ders bazında yapılır.
+        val pools = packageViews(tx, relationshipId)
+            .filter { it.status == PackageStatus.ACTIVE && it.remaining > 0 }
+            .sortedWith(compareBy<PackageView, LocalDate?>(nullsLast()) { it.expiresOn }.thenBy { it.createdAt })
+            .map { Pool(it.id, it.createdAt.atZoneSameInstant(zone).toLocalDate(), it.expiresOn, it.remaining) }
+        if (pools.isEmpty()) return
+
+        val candidates = tx.select(
+            SESSION_PARTICIPANTS.SESSION_ID,
+            SESSION_PARTICIPANTS.STUDENT_ID,
+            SESSIONS.STARTS_AT,
+            SESSIONS.STATUS,
+        )
+            .from(SESSION_PARTICIPANTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
+            .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
+            .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.NONE))
+            .and(SESSIONS.STATUS.`in`(STATUS_SCHEDULED, STATUS_COMPLETED))
+            .and(SESSIONS.STARTS_AT.ge(pools.minOf { it.from }.atStartOfDay(zone).toOffsetDateTime()))
+            .orderBy(SESSIONS.STARTS_AT)
+            .fetch()
+
+        for (c in candidates) {
+            val date = c.value3().atZoneSameInstant(zone).toLocalDate()
+            val pool = pools.firstOrNull { it.left > 0 && !date.isBefore(it.from) && (it.until == null || !date.isAfter(it.until)) }
+                ?: continue
+            pool.left--
+            val done = c.value4() == STATUS_COMPLETED
+            setState(tx, c.value1(), c.value2(), if (done) CreditState.CONSUMED else CreditState.RESERVED, pool.id)
+            ledger(tx, pool.id, c.value1(), if (done) LedgerKind.CONSUME else LedgerKind.RESERVE, -1, null, actorId)
+        }
+    }
+
+    private class Pool(val id: UUID, val from: LocalDate, val until: LocalDate?, var left: Int)
+
+    private fun packageViews(tx: DSLContext, relationshipId: UUID): List<PackageView> {
+        val packages = tx.selectFrom(PACKAGES)
+            .where(PACKAGES.RELATIONSHIP_ID.eq(relationshipId))
+            .orderBy(PACKAGES.CREATED_AT.desc())
+            .fetch()
+        if (packages.isEmpty()) return emptyList()
+        val ids = packages.map { it.id }
+        val adjustments = tx.select(PACKAGE_LEDGER.PACKAGE_ID, DSL.sum(PACKAGE_LEDGER.AMOUNT))
+            .from(PACKAGE_LEDGER)
+            .where(PACKAGE_LEDGER.PACKAGE_ID.`in`(ids))
+            .and(PACKAGE_LEDGER.KIND.eq(LedgerKind.ADJUST))
+            .groupBy(PACKAGE_LEDGER.PACKAGE_ID)
+            .fetchMap({ it.value1() }, { it.value2()?.toInt() ?: 0 })
+        val counts = tx.select(SESSION_PARTICIPANTS.PACKAGE_ID, SESSION_PARTICIPANTS.CREDIT_STATE, DSL.count())
+            .from(SESSION_PARTICIPANTS)
+            .where(SESSION_PARTICIPANTS.PACKAGE_ID.`in`(ids))
+            .groupBy(SESSION_PARTICIPANTS.PACKAGE_ID, SESSION_PARTICIPANTS.CREDIT_STATE)
+            .fetch()
+            .groupBy({ it.value1() }, { it.value2() to it.value3() })
+            .mapValues { it.value.toMap() }
+        val today = today()
+        return packages.map { p ->
+            val c = counts[p.id].orEmpty()
+            val reserved = c[CreditState.RESERVED] ?: 0
+            val consumed = c[CreditState.CONSUMED] ?: 0
+            val burned = c[CreditState.BURNED] ?: 0
+            val adj = adjustments[p.id] ?: 0
+            PackageView(
+                id = p.id,
+                totalCredits = p.totalCredits,
+                adjustments = adj,
+                reserved = reserved,
+                consumed = consumed,
+                burned = burned,
+                remaining = p.totalCredits + adj - reserved - consumed - burned,
+                expiresOn = p.expiresOn,
+                expired = p.expiresOn?.isBefore(today) == true,
+                status = p.status,
+                price = p.price,
+                note = p.note,
+                createdAt = p.createdAt.atZoneSameInstant(zone).toOffsetDateTime(),
+                closedAt = p.closedAt?.atZoneSameInstant(zone)?.toOffsetDateTime(),
+            )
+        }
+    }
+
+    private fun setState(tx: DSLContext, sessionId: UUID, studentId: UUID, state: String, packageId: UUID?) {
+        tx.update(SESSION_PARTICIPANTS)
+            .set(SESSION_PARTICIPANTS.CREDIT_STATE, state)
+            .set(SESSION_PARTICIPANTS.PACKAGE_ID, packageId)
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
+            .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId))
+            .execute()
+    }
+
+    private fun ledger(tx: DSLContext, packageId: UUID, sessionId: UUID?, kind: String, amount: Int, note: String?, actorId: UUID?) {
+        tx.insertInto(PACKAGE_LEDGER)
+            .set(PACKAGE_LEDGER.ID, UUID.randomUUID())
+            .set(PACKAGE_LEDGER.PACKAGE_ID, packageId)
+            .set(PACKAGE_LEDGER.SESSION_ID, sessionId)
+            .set(PACKAGE_LEDGER.KIND, kind)
+            .set(PACKAGE_LEDGER.AMOUNT, amount)
+            .set(PACKAGE_LEDGER.NOTE, note)
+            .set(PACKAGE_LEDGER.CREATED_BY, actorId)
+            .set(PACKAGE_LEDGER.CREATED_AT, now())
+            .execute()
+    }
+
+    /** Aynı ilişkinin hak işlemleri sıraya girer; iki eş zamanlı işlem aynı hakkı iki derse veremez. */
+    private fun lockRelationship(tx: DSLContext, relationshipId: UUID) {
+        tx.select(RELATIONSHIPS.ID).from(RELATIONSHIPS).where(RELATIONSHIPS.ID.eq(relationshipId)).forUpdate().fetch()
+    }
+
+    private fun loadForParty(me: User, relationshipId: UUID): RelationshipsRecord {
+        val rel = dsl.selectFrom(RELATIONSHIPS).where(RELATIONSHIPS.ID.eq(relationshipId)).fetchOne()
+            ?: throw notFound("İlişki bulunamadı")
+        if (rel.trainerId != me.id && rel.studentId != me.id) throw notFound("İlişki bulunamadı")
+        return rel
+    }
+
+    private fun loadPackageForTrainer(me: User, packageId: UUID): Pair<PackagesRecord, RelationshipsRecord> {
+        val pkg = dsl.selectFrom(PACKAGES).where(PACKAGES.ID.eq(packageId)).fetchOne() ?: throw notFound("Paket bulunamadı")
+        val rel = loadForParty(me, pkg.relationshipId)
+        if (rel.trainerId != me.id) throw forbidden("Paketi sadece hoca düzenleyebilir")
+        return pkg to rel
+    }
+
+    private fun cleanNote(note: String?): String? {
+        val n = note?.trim()?.ifEmpty { null } ?: return null
+        if (n.length > 500) throw badRequest("invalid_note", "Not en fazla 500 karakter olabilir")
+        return n
+    }
+
+    private fun today(): LocalDate = clock.instant().atZone(zone).toLocalDate()
+    private fun now(): OffsetDateTime = OffsetDateTime.now(clock)
+
+    companion object {
+        val DEFAULT_POLICY = CreditPolicy(cancelWindowHours = 12, lateCancelBurns = true, noShowBurns = true)
+        const val MAX_CANCEL_WINDOW_HOURS = 168
+        const val MAX_PACKAGE_CREDITS = 500
+        const val HISTORY_LIMIT = 100
+        private const val STATUS_SCHEDULED = "scheduled"
+        private const val STATUS_COMPLETED = "completed"
+    }
+}

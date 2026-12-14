@@ -6,6 +6,10 @@ import app.pt.api.ErrorDetail
 import app.pt.api.badRequest
 import app.pt.api.unauthorized
 import app.pt.auth.TokenVerifier
+import app.pt.credits.AdjustPackageRequest
+import app.pt.credits.CreatePackageRequest
+import app.pt.credits.CreditService
+import app.pt.credits.UpdatePolicyRequest
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
 import app.pt.programs.LogSetRequest
@@ -17,6 +21,7 @@ import app.pt.relationships.CreateRelationshipRequest
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RespondRequest
+import app.pt.sessions.AttendanceRequest
 import app.pt.sessions.CancelSessionRequest
 import app.pt.sessions.CreateSessionRequest
 import app.pt.sessions.SessionRespondRequest
@@ -59,6 +64,7 @@ class ApiServer(
     private val sessions: SessionService,
     private val programs: ProgramService,
     private val workouts: WorkoutService,
+    private val credits: CreditService,
 ) {
     fun create(): Javalin {
         return Javalin.create { cfg ->
@@ -84,6 +90,21 @@ class ApiServer(
 
         app.get("/api/me") { ctx -> ctx.json(ctx.user()) }
         app.patch("/api/me") { ctx -> ctx.json(users.updateMe(ctx.user(), ctx.body<UpdateMeRequest>())) }
+
+        app.get("/api/me/policy") { ctx -> ctx.json(credits.policy(ctx.user().id)) }
+        app.put("/api/me/policy") { ctx -> ctx.json(credits.updatePolicy(ctx.user(), ctx.body<UpdatePolicyRequest>())) }
+
+        app.get("/api/relationships/{id}/credits") { ctx -> ctx.json(credits.summary(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/relationships/{id}/packages") { ctx ->
+            ctx.status(201).json(credits.createPackage(ctx.user(), ctx.uuidParam("id"), ctx.body<CreatePackageRequest>()))
+        }
+        app.post("/api/packages/{id}/adjust") { ctx ->
+            ctx.json(credits.adjust(ctx.user(), ctx.uuidParam("id"), ctx.body<AdjustPackageRequest>()))
+        }
+        app.post("/api/packages/{id}/close") { ctx ->
+            val body = if (ctx.body().isBlank()) null else ctx.body<AdjustPackageRequest>()
+            ctx.json(credits.close(ctx.user(), ctx.uuidParam("id"), body))
+        }
 
         app.get("/api/relationships") { ctx -> ctx.json(relationships.list(ctx.user())) }
         app.post("/api/relationships") { ctx ->
@@ -115,6 +136,10 @@ class ApiServer(
         }
         app.post("/api/sessions/{id}/cancel") { ctx ->
             ctx.json(sessions.cancel(ctx.user(), ctx.uuidParam("id"), ctx.body<CancelSessionRequest>()))
+        }
+
+        app.post("/api/sessions/{id}/attendance") { ctx ->
+            ctx.json(sessions.attendance(ctx.user(), ctx.uuidParam("id"), ctx.body<AttendanceRequest>()))
         }
 
         app.get("/api/exercises") { ctx -> ctx.json(programs.listExercises(ctx.user())) }

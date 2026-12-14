@@ -6,6 +6,7 @@ import app.pt.api.conflict
 import app.pt.api.forbidden
 import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
+import app.pt.credits.CreditService
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
@@ -39,6 +40,8 @@ data class RelationshipView(
     val createdAt: OffsetDateTime,
     val startedAt: OffsetDateTime?,
     val endedAt: OffsetDateTime?,
+    /** Kullanılabilir paket hakkı; ilişkinin hiç paketi yoksa null. */
+    val creditsRemaining: Int?,
 )
 
 /** counterpartRole: karşı tarafın rolü. "student" = ben hocayım ve öğrenci ekliyorum; "trainer" = ben öğrenciyim ve hocaya istek atıyorum. */
@@ -49,25 +52,29 @@ data class RespondRequest(val accept: Boolean?)
 class RelationshipService(
     private val dsl: DSLContext,
     private val users: UserService,
+    private val credits: CreditService,
 ) {
     fun list(me: User): List<RelationshipView> {
         val trainer = USERS.`as`("trainer")
         val student = USERS.`as`("student")
-        return dsl.select(RELATIONSHIPS.asterisk(), trainer.DISPLAY_NAME, student.DISPLAY_NAME)
+        val rows = dsl.select(RELATIONSHIPS.asterisk(), trainer.DISPLAY_NAME, student.DISPLAY_NAME)
             .from(RELATIONSHIPS)
             .join(trainer).on(trainer.ID.eq(RELATIONSHIPS.TRAINER_ID))
             .join(student).on(student.ID.eq(RELATIONSHIPS.STUDENT_ID))
             .where(RELATIONSHIPS.TRAINER_ID.eq(me.id).or(RELATIONSHIPS.STUDENT_ID.eq(me.id)))
             .orderBy(RELATIONSHIPS.CREATED_AT.desc())
-            .fetch { r ->
-                val rel = r.into(RELATIONSHIPS)
-                toView(
-                    rel,
-                    me,
-                    UserRef(rel.trainerId, r.get(trainer.DISPLAY_NAME)),
-                    UserRef(rel.studentId, r.get(student.DISPLAY_NAME)),
-                )
-            }
+            .fetch()
+        val remaining = credits.remainingByRelationship(rows.map { it.get(RELATIONSHIPS.ID) })
+        return rows.map { r ->
+            val rel = r.into(RELATIONSHIPS)
+            toView(
+                rel,
+                me,
+                UserRef(rel.trainerId, r.get(trainer.DISPLAY_NAME)),
+                UserRef(rel.studentId, r.get(student.DISPLAY_NAME)),
+                remaining[rel.id],
+            )
+        }
     }
 
     fun get(me: User, id: UUID): RelationshipView =
@@ -148,6 +155,12 @@ class RelationshipService(
                     .set(SESSIONS.UPDATED_AT, now)
                     .where(SESSIONS.ID.`in`(futureSessionIds))
                     .execute()
+                tx.update(SESSION_PARTICIPANTS)
+                    .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                    .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(futureSessionIds))
+                    .execute()
+                // Bağlantı bitince gelecekteki derslerin hakları her durumda iade edilir.
+                credits.onCancelled(tx, futureSessionIds, cancelledBy = me.id, burnAllowed = false)
             }
             tx.update(SESSION_SERIES)
                 .set(SESSION_SERIES.STATUS, "ended")
@@ -172,7 +185,7 @@ class RelationshipService(
         return rel
     }
 
-    private fun toView(rel: RelationshipsRecord, me: User, trainer: UserRef, student: UserRef) = RelationshipView(
+    private fun toView(rel: RelationshipsRecord, me: User, trainer: UserRef, student: UserRef, creditsRemaining: Int?) = RelationshipView(
         id = rel.id,
         trainer = trainer,
         student = student,
@@ -183,5 +196,6 @@ class RelationshipService(
         createdAt = rel.createdAt,
         startedAt = rel.startedAt,
         endedAt = rel.endedAt,
+        creditsRemaining = creditsRemaining,
     )
 }
