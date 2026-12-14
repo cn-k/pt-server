@@ -5,6 +5,8 @@ import app.pt.config.AppConfig
 import app.pt.config.AuthMode
 import app.pt.config.DatabaseUrl
 import app.pt.db.Database
+import app.pt.programs.ProgramService
+import app.pt.programs.WorkoutService
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
 import app.pt.sessions.SessionService
@@ -53,13 +55,18 @@ class TestApp : AutoCloseable {
         val relationships = RelationshipService(database.dsl, users)
         val invites = InviteService(database.dsl, relationships, "ptapp://invite")
         sessions = SessionService(database.dsl, relationships, clock)
-        app = ApiServer(DevTokenVerifier(), database.dsl, users, relationships, invites, sessions).create().start(0)
+        app = ApiServer(
+            DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
+            ProgramService(database.dsl), WorkoutService(database.dsl),
+        ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"
     }
 
     fun get(path: String, email: String?) = send("GET", path, email, null)
     fun post(path: String, email: String?, body: Any? = emptyMap<String, Any>()) = send("POST", path, email, body)
     fun patch(path: String, email: String?, body: Any?) = send("PATCH", path, email, body)
+    fun put(path: String, email: String?, body: Any? = emptyMap<String, Any>()) = send("PUT", path, email, body)
+    fun delete(path: String, email: String?) = send("DELETE", path, email, null)
 
     private fun send(method: String, path: String, email: String?, body: Any?): Response {
         val builder = HttpRequest.newBuilder(URI("$baseUrl$path"))

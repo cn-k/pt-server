@@ -6,6 +6,12 @@ import app.pt.api.ErrorDetail
 import app.pt.api.badRequest
 import app.pt.api.unauthorized
 import app.pt.auth.TokenVerifier
+import app.pt.programs.AttachWorkoutRequest
+import app.pt.programs.CreateExerciseRequest
+import app.pt.programs.LogSetRequest
+import app.pt.programs.ProgramInput
+import app.pt.programs.ProgramService
+import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.CreateRelationshipRequest
 import app.pt.relationships.InviteService
@@ -51,6 +57,8 @@ class ApiServer(
     private val relationships: RelationshipService,
     private val invites: InviteService,
     private val sessions: SessionService,
+    private val programs: ProgramService,
+    private val workouts: WorkoutService,
 ) {
     fun create(): Javalin {
         return Javalin.create { cfg ->
@@ -109,6 +117,42 @@ class ApiServer(
             ctx.json(sessions.cancel(ctx.user(), ctx.uuidParam("id"), ctx.body<CancelSessionRequest>()))
         }
 
+        app.get("/api/exercises") { ctx -> ctx.json(programs.listExercises(ctx.user())) }
+        app.post("/api/exercises") { ctx ->
+            ctx.status(201).json(programs.createExercise(ctx.user(), ctx.body<CreateExerciseRequest>()))
+        }
+
+        app.get("/api/programs") { ctx -> ctx.json(programs.list(ctx.user())) }
+        app.post("/api/programs") { ctx -> ctx.status(201).json(programs.create(ctx.user(), ctx.body<ProgramInput>())) }
+        app.get("/api/programs/{id}") { ctx -> ctx.json(programs.get(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/programs/{id}") { ctx ->
+            ctx.json(programs.update(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramInput>()))
+        }
+        app.delete("/api/programs/{id}") { ctx ->
+            programs.archive(ctx.user(), ctx.uuidParam("id"))
+            ctx.status(204)
+        }
+
+        app.get("/api/sessions/{id}/workout") { ctx -> ctx.json(workouts.get(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/sessions/{id}/workout") { ctx ->
+            ctx.json(workouts.attach(ctx.user(), ctx.uuidParam("id"), ctx.body<AttachWorkoutRequest>()))
+        }
+        app.delete("/api/sessions/{id}/workout") { ctx -> ctx.json(workouts.detach(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
+            ctx.json(
+                workouts.logSet(
+                    ctx.user(),
+                    ctx.uuidParam("id"),
+                    ctx.uuidParam("exerciseId"),
+                    ctx.intParam("setIndex"),
+                    ctx.body<LogSetRequest>(),
+                ),
+            )
+        }
+        app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
+            ctx.json(workouts.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex")))
+        }
+
         app.exception(ApiException::class.java) { e, ctx ->
             ctx.status(e.status).json(ErrorBody(ErrorDetail(e.code, e.message ?: "")))
         }
@@ -132,6 +176,9 @@ private fun Context.uuidParam(name: String): UUID = try {
 } catch (e: IllegalArgumentException) {
     throw badRequest("invalid_id", "Geçersiz kimlik")
 }
+
+private fun Context.intParam(name: String): Int =
+    pathParam(name).toIntOrNull() ?: throw badRequest("invalid_param", "$name sayı olmalı")
 
 private fun Context.timeQuery(name: String): OffsetDateTime? = queryParam(name)?.let {
     try {

@@ -10,6 +10,7 @@ import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.SESSION_SERIES
+import app.pt.db.generated.Tables.SESSION_WORKOUTS
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.SessionSeriesRecord
 import app.pt.db.generated.tables.records.SessionsRecord
@@ -90,6 +91,8 @@ data class SessionView(
     /** true ise bu ders onay bekleyen bir tekrarlayan seri isteğinin parçasıdır; yanıt tüm seriye uygulanır. */
     val isSeriesRequest: Boolean,
     val relationshipId: UUID?,
+    /** Derse bağlı antrenmanın adı (ör. "Pull Day"); yoksa null. */
+    val workoutName: String?,
 )
 
 class SessionService(
@@ -505,12 +508,14 @@ class SessionService(
             SESSION_PARTICIPANTS.RELATIONSHIP_ID,
             student.DISPLAY_NAME,
             SESSION_SERIES.STATUS,
+            SESSION_WORKOUTS.NAME,
         )
             .from(SESSIONS)
             .join(trainer).on(trainer.ID.eq(SESSIONS.TRAINER_ID))
             .leftJoin(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .leftJoin(student).on(student.ID.eq(SESSION_PARTICIPANTS.STUDENT_ID))
             .leftJoin(SESSION_SERIES).on(SESSION_SERIES.ID.eq(SESSIONS.SERIES_ID))
+            .leftJoin(SESSION_WORKOUTS).on(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID))
             .where(mine).and(filter)
             .orderBy(SESSIONS.STARTS_AT, SESSIONS.ID)
             .fetch()
@@ -536,6 +541,7 @@ class SessionService(
                 canRespond = s.status == SessionStatus.REQUESTED && !requestedByMe,
                 isSeriesRequest = first.get(SESSION_SERIES.STATUS) == SeriesStatus.REQUESTED,
                 relationshipId = first.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID),
+                workoutName = first.get(SESSION_WORKOUTS.NAME),
             )
         }
     }

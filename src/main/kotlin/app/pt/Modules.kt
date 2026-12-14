@@ -6,6 +6,8 @@ import app.pt.auth.TokenVerifier
 import app.pt.config.AppConfig
 import app.pt.config.AuthMode
 import app.pt.db.Database
+import app.pt.programs.ProgramService
+import app.pt.programs.WorkoutService
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
 import app.pt.sessions.SessionService
@@ -30,6 +32,8 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { RelationshipService(get(), get()) }
     single { InviteService(get(), get(), config.inviteLinkBase) }
     single { SessionService(get(), get(), get()) }
-    single { ApiServer(get(), get(), get(), get(), get(), get()) }
+    single { ProgramService(get()) }
+    single { WorkoutService(get()) }
+    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { Jobs(get()) }
 }

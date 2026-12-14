@@ -80,6 +80,16 @@ Tüm `/api` istekleri `Authorization: Bearer <token>` başlığı ister. Zamanla
 | POST | `/api/sessions` | Ders isteği (aşağıya bakın) |
 | POST | `/api/sessions/{id}/respond` | `{ "accept": true }`; seri isteğiyse tüm seriye uygulanır |
 | POST | `/api/sessions/{id}/cancel` | `{ "scope": "this" \| "following", "reason": "..." }` |
+| GET | `/api/exercises` | Egzersiz kütüphanesi (genel + kendi eklediklerim) |
+| POST | `/api/exercises` | `{ "name": "...", "measureType": "weight_reps" \| "reps" \| "time" }` |
+| GET | `/api/programs` | Programlarım (gün ve egzersiz sayılarıyla) |
+| POST | `/api/programs` | Program oluştur: `{ "name", "notes", "days": [{ "name", "exercises": [{ "exerciseId", "sets", "targetReps", "targetWeightKg", "targetSeconds", "notes" }] }] }` |
+| GET / PUT / DELETE | `/api/programs/{id}` | Program detayı, güncelleme (günler baştan yazılır), arşivleme |
+| GET | `/api/sessions/{id}/workout` | Dersin antrenmanı, girilen setler ve önceki performans |
+| PUT | `/api/sessions/{id}/workout` | `{ "programDayId": "..." }`; hoca program gününü derse kopyalar |
+| DELETE | `/api/sessions/{id}/workout` | Hoca antrenmanı kaldırır (set girilmişse olmaz) |
+| PUT | `/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}` | Seti kaydet: `{ "weightKg", "reps", "seconds" }` |
+| DELETE | `/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}` | Seti sil |
 
 Ders isteği örneği:
 
