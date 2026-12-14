@@ -272,8 +272,12 @@ class SessionApiTest {
 
     @Test
     fun `baskasinin dersi gorulemez ve yanitlanamaz`() {
-        val (trainer, _, relId) = pair()
+        val (trainer, student, relId) = pair()
         val id = t.post("/api/sessions", trainer, sessionBody(relId, nextMondayAt(15))).body[0]["id"].asText()
+        val detail = t.get("/api/sessions/$id", student)
+        assertEquals(200, detail.status)
+        assertEquals(true, detail.body["canRespond"].asBoolean())
+        assertEquals(404, t.get("/api/sessions/$id", "yabanci@ornek.com").status)
         assertEquals(404, t.post("/api/sessions/$id/respond", "yabanci@ornek.com", mapOf("accept" to true)).status)
     }
 }

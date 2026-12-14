@@ -99,6 +99,9 @@ class ApiServer(
         app.post("/api/sessions") { ctx ->
             ctx.status(201).json(sessions.create(ctx.user(), ctx.body<CreateSessionRequest>()))
         }
+        app.get("/api/sessions/{id}") { ctx ->
+            ctx.json(sessions.get(ctx.user(), ctx.uuidParam("id")))
+        }
         app.post("/api/sessions/{id}/respond") { ctx ->
             ctx.json(sessions.respond(ctx.user(), ctx.uuidParam("id"), ctx.body<SessionRespondRequest>()))
         }

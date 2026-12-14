@@ -114,6 +114,11 @@ class SessionService(
         )
     }
 
+    fun get(me: User, id: UUID): SessionView {
+        loadForParty(me, id)
+        return byIds(me, listOf(id)).single()
+    }
+
     fun create(me: User, body: CreateSessionRequest): List<SessionView> {
         val relationshipId = body.relationshipId ?: throw badRequest("invalid_body", "relationshipId gerekli")
         val rel = relationships.requireActiveForParty(me, relationshipId)

@@ -76,6 +76,7 @@ Tüm `/api` istekleri `Authorization: Bearer <token>` başlığı ister. Zamanla
 | POST | `/api/invites` | Hoca davet kodu/link üretir (7 gün geçerli, tek kullanımlık) |
 | POST | `/api/invites/accept` | `{ "code": "ABC123" }` öğrenci kabul eder |
 | GET | `/api/sessions?from=...&to=...` | Takvim (en fazla 62 gün) |
+| GET | `/api/sessions/{id}` | Tek ders |
 | POST | `/api/sessions` | Ders isteği (aşağıya bakın) |
 | POST | `/api/sessions/{id}/respond` | `{ "accept": true }`; seri isteğiyse tüm seriye uygulanır |
 | POST | `/api/sessions/{id}/cancel` | `{ "scope": "this" \| "following", "reason": "..." }` |
