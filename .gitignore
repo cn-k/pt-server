@@ -1,0 +1,10 @@
+build/
+.gradle/
+.idea/
+*.iml
+.kotlin/
+out/
+
+# Gizli bilgiler: asla depoya girmemeli
+.env
+firebase-service-account*.json

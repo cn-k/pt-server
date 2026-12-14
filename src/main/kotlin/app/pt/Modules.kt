@@ -1,0 +1,35 @@
+package app.pt
+
+import app.pt.auth.DevTokenVerifier
+import app.pt.auth.FirebaseTokenVerifier
+import app.pt.auth.TokenVerifier
+import app.pt.config.AppConfig
+import app.pt.config.AuthMode
+import app.pt.db.Database
+import app.pt.relationships.InviteService
+import app.pt.relationships.RelationshipService
+import app.pt.sessions.SessionService
+import app.pt.users.UserService
+import org.koin.dsl.module
+import java.time.Clock
+
+fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.systemUTC()) = module {
+    single { config }
+    single { database }
+    single { database.dsl }
+    single { clock }
+    single<TokenVerifier> {
+        when (config.authMode) {
+            AuthMode.DEV -> DevTokenVerifier()
+            AuthMode.FIREBASE -> FirebaseTokenVerifier(
+                config.firebaseCredentials ?: error("AUTH_MODE=firebase için FIREBASE_CREDENTIALS gerekli"),
+            )
+        }
+    }
+    single { UserService(get()) }
+    single { RelationshipService(get(), get()) }
+    single { InviteService(get(), get(), config.inviteLinkBase) }
+    single { SessionService(get(), get(), get()) }
+    single { ApiServer(get(), get(), get(), get(), get(), get()) }
+    single { Jobs(get()) }
+}

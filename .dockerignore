@@ -1,0 +1,6 @@
+build
+.gradle
+.idea
+.env
+*.json.key
+firebase-service-account*.json

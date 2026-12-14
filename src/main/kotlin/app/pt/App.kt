@@ -1,0 +1,139 @@
+package app.pt
+
+import app.pt.api.ApiException
+import app.pt.api.ErrorBody
+import app.pt.api.ErrorDetail
+import app.pt.api.badRequest
+import app.pt.api.unauthorized
+import app.pt.auth.TokenVerifier
+import app.pt.relationships.AcceptInviteRequest
+import app.pt.relationships.CreateRelationshipRequest
+import app.pt.relationships.InviteService
+import app.pt.relationships.RelationshipService
+import app.pt.relationships.RespondRequest
+import app.pt.sessions.CancelSessionRequest
+import app.pt.sessions.CreateSessionRequest
+import app.pt.sessions.SessionRespondRequest
+import app.pt.sessions.SessionService
+import app.pt.users.UpdateMeRequest
+import app.pt.users.User
+import app.pt.users.UserService
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.SerializationFeature
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import io.javalin.Javalin
+import io.javalin.config.RoutesConfig
+import io.javalin.http.Context
+import io.javalin.json.JavalinJackson
+import org.jooq.DSLContext
+import org.slf4j.LoggerFactory
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
+import java.util.UUID
+
+private val log = LoggerFactory.getLogger("app.pt.App")
+
+fun objectMapper(): ObjectMapper = jacksonObjectMapper()
+    .registerModule(JavaTimeModule())
+    .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
+    .disable(DeserializationFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+    .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+
+private const val USER_ATTR = "currentUser"
+
+/** HTTP katmanı: kimlik doğrulama, rotalar ve hata yönetimi. İş mantığı servislerdedir. */
+class ApiServer(
+    private val verifier: TokenVerifier,
+    private val dsl: DSLContext,
+    private val users: UserService,
+    private val relationships: RelationshipService,
+    private val invites: InviteService,
+    private val sessions: SessionService,
+) {
+    fun create(): Javalin {
+        return Javalin.create { cfg ->
+            cfg.jsonMapper(JavalinJackson(objectMapper(), true))
+            cfg.startup.showJavalinBanner = false
+            cfg.startup.showOldJavalinVersionWarning = false
+            routes(cfg.routes)
+        }
+    }
+
+    private fun routes(app: RoutesConfig) {
+        app.before("/api/*") { ctx ->
+            val header = ctx.header("Authorization") ?: throw unauthorized()
+            if (!header.startsWith("Bearer ")) throw unauthorized()
+            val principal = verifier.verify(header.removePrefix("Bearer ").trim())
+            ctx.attribute(USER_ATTR, users.ensure(principal))
+        }
+
+        app.get("/health") { ctx ->
+            dsl.selectOne().fetch()
+            ctx.json(mapOf("status" to "ok"))
+        }
+
+        app.get("/api/me") { ctx -> ctx.json(ctx.user()) }
+        app.patch("/api/me") { ctx -> ctx.json(users.updateMe(ctx.user(), ctx.body<UpdateMeRequest>())) }
+
+        app.get("/api/relationships") { ctx -> ctx.json(relationships.list(ctx.user())) }
+        app.post("/api/relationships") { ctx ->
+            ctx.status(201).json(relationships.request(ctx.user(), ctx.body<CreateRelationshipRequest>()))
+        }
+        app.post("/api/relationships/{id}/respond") { ctx ->
+            ctx.json(relationships.respond(ctx.user(), ctx.uuidParam("id"), ctx.body<RespondRequest>()))
+        }
+        app.post("/api/relationships/{id}/end") { ctx ->
+            ctx.json(relationships.end(ctx.user(), ctx.uuidParam("id")))
+        }
+
+        app.post("/api/invites") { ctx -> ctx.status(201).json(invites.create(ctx.user())) }
+        app.post("/api/invites/accept") { ctx ->
+            ctx.json(invites.accept(ctx.user(), ctx.body<AcceptInviteRequest>()))
+        }
+
+        app.get("/api/sessions") { ctx ->
+            ctx.json(sessions.list(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
+        }
+        app.post("/api/sessions") { ctx ->
+            ctx.status(201).json(sessions.create(ctx.user(), ctx.body<CreateSessionRequest>()))
+        }
+        app.post("/api/sessions/{id}/respond") { ctx ->
+            ctx.json(sessions.respond(ctx.user(), ctx.uuidParam("id"), ctx.body<SessionRespondRequest>()))
+        }
+        app.post("/api/sessions/{id}/cancel") { ctx ->
+            ctx.json(sessions.cancel(ctx.user(), ctx.uuidParam("id"), ctx.body<CancelSessionRequest>()))
+        }
+
+        app.exception(ApiException::class.java) { e, ctx ->
+            ctx.status(e.status).json(ErrorBody(ErrorDetail(e.code, e.message ?: "")))
+        }
+        app.exception(Exception::class.java) { e, ctx ->
+            log.error("İşlenmeyen hata: {} {}", ctx.method(), ctx.path(), e)
+            ctx.status(500).json(ErrorBody(ErrorDetail("internal_error", "Beklenmeyen bir hata oluştu")))
+        }
+    }
+}
+
+private fun Context.user(): User = attribute<User>(USER_ATTR) ?: throw unauthorized()
+
+private inline fun <reified T : Any> Context.body(): T = try {
+    bodyAsClass(T::class.java)
+} catch (e: Exception) {
+    throw badRequest("invalid_body", "İstek gövdesi okunamadı")
+}
+
+private fun Context.uuidParam(name: String): UUID = try {
+    UUID.fromString(pathParam(name))
+} catch (e: IllegalArgumentException) {
+    throw badRequest("invalid_id", "Geçersiz kimlik")
+}
+
+private fun Context.timeQuery(name: String): OffsetDateTime? = queryParam(name)?.let {
+    try {
+        OffsetDateTime.parse(it)
+    } catch (e: DateTimeParseException) {
+        throw badRequest("invalid_time", "$name ISO-8601 biçiminde olmalı (ör. 2026-01-05T00:00:00+03:00)")
+    }
+}

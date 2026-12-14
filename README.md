@@ -1,0 +1,116 @@
+# pt-server
+
+Personal trainer uygulamasının backend'i: Kotlin, Javalin 7, PostgreSQL (jOOQ + Flyway), Firebase Auth.
+
+## Bu sürümde olanlar
+
+- Kullanıcı: Firebase token'ı ile ilk istekte otomatik kayıt, isim güncelleme
+- Hoca ↔ öğrenci bağlantısı: davet kodu/link (öğrenci kabul edince aktif), e-posta ile istek (karşı taraf onaylar), bağlantıyı bitirme
+- Dersler: tek ders veya haftalık tekrar, iki yönlü istek ve onay, "sadece bu" / "bu ve sonrası" iptal
+- Kurallar: 30 dakikalık adım, 30-240 dk süre, hoca ve öğrenci çakışma kontrolü (hoca için veritabanı kısıtı da var)
+- Zamanlanmış iş (saatte bir): tekrarlayan dersleri 12 hafta ileriye üretir, geçmiş dersleri "tamamlandı" yapar
+- Bağlantı bitince gelecekteki dersler iptal olur, geçmiş dersler eski hoca adıyla kalır
+
+Henüz olmayanlar: program ve set girişi, paket/kredi işlemleri (tablolar hazır), bildirimler, salon kapasitesi ve müsaitlik kontrolü.
+
+## Gereksinimler
+
+- JDK 21
+- Bir PostgreSQL (Railway'deki geliştirme veritabanı olabilir). Docker gerekmez.
+
+Gradle ayrıca kurulmaz, depodaki `./gradlew` kendini indirir.
+
+## Kurulum
+
+1. `.env.example` dosyasını `.env` adıyla kopyalayın ve değerleri doldurun.
+2. Railway'de iki ayrı PostgreSQL açın: **dev** (`DATABASE_URL`) ve **test** (`TEST_DATABASE_URL`). Bilgisayarınızdan bağlanmak için Railway'in verdiği `DATABASE_PUBLIC_URL` değerini kullanın.
+
+> **Uyarı:** Testler `TEST_DATABASE_URL` veritabanındaki her şeyi silip baştan kurar. Oraya asla geliştirme veya canlı veritabanını yazmayın.
+
+## Çalıştırma
+
+```bash
+./gradlew run
+```
+
+Sunucu varsayılan olarak `http://localhost:7070` adresinde açılır, açılışta migrasyonları kendisi uygular. Kontrol:
+
+```bash
+curl http://localhost:7070/health
+```
+
+### Firebase olmadan denemek (AUTH_MODE=dev)
+
+`.env` içinde `AUTH_MODE=dev` iken token olarak `dev:eposta@ornek.com` gönderilir, Firebase'e gidilmez:
+
+```bash
+curl -H "Authorization: Bearer dev:hoca@ornek.com" http://localhost:7070/api/me
+```
+
+Bu mod `APP_ENV=production` iken açılmaz.
+
+### Firebase ile (AUTH_MODE=firebase)
+
+Firebase konsolunda: Proje ayarları → Hizmet hesapları → "Yeni özel anahtar oluştur". İnen JSON dosyasını depo dışında bir yere koyun ve `FIREBASE_CREDENTIALS` değişkenine dosya yolunu yazın. Railway'de ise JSON'un içeriğinin tamamını bu değişkene yapıştırın.
+
+## Testler
+
+```bash
+./gradlew test
+```
+
+Testler gerçek HTTP istekleriyle sunucuyu ve `TEST_DATABASE_URL` veritabanını kullanır.
+
+## API özeti
+
+Tüm `/api` istekleri `Authorization: Bearer <token>` başlığı ister. Zamanlar ISO-8601'dir; yanıtlar Türkiye saatiyle (`+03:00`) döner.
+
+| Metot | Yol | Açıklama |
+| --- | --- | --- |
+| GET | `/api/me` | Giriş yapan kullanıcı |
+| PATCH | `/api/me` | `{ "displayName": "..." }` |
+| GET | `/api/relationships` | Bağlantılarım (hoca veya öğrenci olarak) |
+| POST | `/api/relationships` | `{ "email": "...", "counterpartRole": "student" \| "trainer" }` istek gönder |
+| POST | `/api/relationships/{id}/respond` | `{ "accept": true }` |
+| POST | `/api/relationships/{id}/end` | Bağlantıyı bitir |
+| POST | `/api/invites` | Hoca davet kodu/link üretir (7 gün geçerli, tek kullanımlık) |
+| POST | `/api/invites/accept` | `{ "code": "ABC123" }` öğrenci kabul eder |
+| GET | `/api/sessions?from=...&to=...` | Takvim (en fazla 62 gün) |
+| POST | `/api/sessions` | Ders isteği (aşağıya bakın) |
+| POST | `/api/sessions/{id}/respond` | `{ "accept": true }`; seri isteğiyse tüm seriye uygulanır |
+| POST | `/api/sessions/{id}/cancel` | `{ "scope": "this" \| "following", "reason": "..." }` |
+
+Ders isteği örneği:
+
+```json
+{
+  "relationshipId": "…",
+  "startsAt": "2027-01-04T18:00:00+03:00",
+  "durationMinutes": 60,
+  "location": { "type": "gym", "text": "Kadıköy şube" },
+  "repeatWeekly": true,
+  "repeatUntil": "2027-03-29"
+}
+```
+
+`repeatUntil` boşsa seri süresiz devam eder.
+
+## Railway'e deploy
+
+1. Railway'de yeni proje → GitHub deposu olarak `pt-server` seçin. Kökteki `Dockerfile` ile derlenir.
+2. Projeye PostgreSQL ekleyin. Servisin değişkenlerinde `DATABASE_URL`'yi PostgreSQL'in `DATABASE_URL`'sine referans olarak bağlayın (internal adres burada çalışır).
+3. Değişkenler: `APP_ENV=production`, `AUTH_MODE=firebase`, `FIREBASE_CREDENTIALS` (JSON içeriği). `PORT`'u Railway kendisi verir.
+4. Veritabanı yedeklemesini açın.
+
+## Yapı
+
+```
+src/main/kotlin/app/pt/
+  Main.kt, Modules.kt, App.kt, Jobs.kt   başlangıç, bağımlılıklar, rotalar, zamanlanmış işler
+  config/        ortam değişkenleri, DATABASE_URL çevirisi
+  auth/          Firebase ve geliştirme token doğrulama
+  users/ relationships/ sessions/   iş mantığı
+src/main/resources/db/migration/   Flyway SQL dosyaları (jOOQ sınıfları da bunlardan üretilir)
+```
+
+Yeni tablo veya kolon için `V2__aciklama.sql` gibi yeni bir migrasyon dosyası ekleyin; mevcut dosyaları değiştirmeyin.
