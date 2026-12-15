@@ -36,6 +36,27 @@ class RelationshipApiTest {
     }
 
     @Test
+    fun `hoca ozelligi varsayilan kapali, acilip kapatilabilir ve isim degisince korunur`() {
+        val email = "hocaozellik@ornek.com"
+        assertEquals(false, t.get("/api/me", email).body["isTrainer"].asBoolean())
+
+        val on = t.patch("/api/me", email, mapOf("displayName" to "Mert Kaya", "isTrainer" to true))
+        assertEquals(200, on.status)
+        assertEquals(true, on.body["isTrainer"].asBoolean())
+
+        val renamed = t.patch("/api/me", email, mapOf("displayName" to "Mert K."))
+        assertEquals("Mert K.", renamed.body["displayName"].asText())
+        assertEquals(true, renamed.body["isTrainer"].asBoolean())
+
+        val off = t.patch("/api/me", email, mapOf("isTrainer" to false))
+        assertEquals("Mert K.", off.body["displayName"].asText())
+        assertEquals(false, t.get("/api/me", email).body["isTrainer"].asBoolean())
+
+        assertEquals(400, t.patch("/api/me", email, emptyMap<String, Any>()).status)
+        assertEquals(400, t.patch("/api/me", email, mapOf("displayName" to " ")).status)
+    }
+
+    @Test
     fun `davet koduyla ogrenci eklenir ve kod tekrar kullanilamaz`() {
         val invite = t.post("/api/invites", "hoca1@ornek.com")
         assertEquals(201, invite.status)

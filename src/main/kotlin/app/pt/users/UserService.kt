@@ -12,11 +12,12 @@ import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
 import java.util.UUID
 
-data class User(val id: UUID, val email: String?, val displayName: String)
+/** `isTrainer`: kullanıcının hoca ekranlarını görme tercihi. Yetki değildir; yetki ilişkiden belirlenir. */
+data class User(val id: UUID, val email: String?, val displayName: String, val isTrainer: Boolean)
 
 data class UserRef(val id: UUID, val displayName: String)
 
-data class UpdateMeRequest(val displayName: String?)
+data class UpdateMeRequest(val displayName: String? = null, val isTrainer: Boolean? = null)
 
 class UserService(private val dsl: DSLContext) {
 
@@ -52,13 +53,18 @@ class UserService(private val dsl: DSLContext) {
             .fetchOne()
             ?.toUser()
 
+    /** Sadece gönderilen alanlar değişir; en az biri gönderilmelidir. */
     fun updateMe(user: User, request: UpdateMeRequest): User {
+        if (request.displayName == null && request.isTrainer == null) {
+            throw badRequest("empty_update", "Değiştirilecek bir alan gönderin")
+        }
         val name = request.displayName?.trim()
-        if (name.isNullOrEmpty() || name.length > 200) {
+        if (name != null && (name.isEmpty() || name.length > 200)) {
             throw badRequest("invalid_name", "İsim 1 ile 200 karakter arasında olmalı")
         }
         return dsl.update(USERS)
-            .set(USERS.DISPLAY_NAME, name)
+            .set(USERS.DISPLAY_NAME, name ?: user.displayName)
+            .set(USERS.IS_TRAINER, request.isTrainer ?: user.isTrainer)
             .where(USERS.ID.eq(user.id))
             .returning()
             .fetchSingle()
@@ -66,4 +72,4 @@ class UserService(private val dsl: DSLContext) {
     }
 }
 
-fun UsersRecord.toUser() = User(id = id, email = email, displayName = displayName)
+fun UsersRecord.toUser() = User(id = id, email = email, displayName = displayName, isTrainer = isTrainer)

@@ -9,6 +9,13 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
 
 - Roller: kurum (zincir) → salon (şube) → hoca → öğrenci. Hoca birden fazla salonda çalışabilir, bağımsız hoca olabilir,
   öğrencinin birden fazla hocası olabilir. Rol kullanıcıya değil ilişkiye bağlı: aynı kişi bir ilişkide hoca, başkasında öğrenci olabilir.
+- Hoca özelliği (`users.is_trainer`): kayıtta "Hoca mısın?" diye sorulur, Profil'den değişir. Yetki DEĞİL, sadece mobilde hoca
+  ekranlarının görünürlüğü; yetki her zaman ilişkiden (`relationships.trainer_id`) kontrol edilir.
+- Kurum (onaylandı, henüz yazılmadı): e-posta alan adıyla otomatik üyelik yok. Kurumu ve ilk yöneticisini platform sahibi oluşturur;
+  yönetici ayrı bir web panelinden hocaları davet linkiyle ekler, paket ve kuralları yönetir. Üyelik rolleri yönetici ve hoca (ikisi birden olabilir).
+- E-postayla bağlantı isteği (onaylandı, henüz yazılmadı): kişinin açtığı bir ayar olacak, varsayılan kapalı; yanıt her durumda aynı
+  (hesabın varlığı sızmaz), istek sayısı sınırlı. Ana yol davet linki/kodu.
+- Gelir modeli: karar dokümanında. Öğrenci ücretsiz; hoca aktif öğrenci sayısına göre kademeli abonelik; kurum hoca başına.
 - Bağlantı: hoca davet kodu/linki üretir (6 karakter, 7 gün, tek kullanım) ya da e-postayla istek atar; her iki yönde istek olabilir.
   İlişki durumları: pending → active → ended (veya rejected). Bitince geçmiş dersler eski hoca adıyla iki tarafta da kalır.
 - Dersler: 30 dk ızgara, süre 30'un katı (30–240, varsayılan 60). 1 ders = 1 hak (süreden bağımsız). Saatler UTC saklanır, Europe/Istanbul gösterilir.
@@ -54,7 +61,8 @@ Gizli bilgiler `.env`'de (git'e girmez) veya Railway değişkenlerinde. Değerle
 
 ## Durum (2026-12-15)
 
-Bitti: kimlik, bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor.
+Bitti: kimlik, hoca özelliği (V4), bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor; V4 için eklenen hoca özelliği testi yerelde henüz çalıştırılmadı (yerelde test DB'si yok, Docker kapalıydı).
+Yerelde derlemek için JDK 21 gerekir (`JAVA_HOME=~/.sdkman/candidates/java/21.0.5-tem`); varsayılan Java 11 ile Gradle çalışmaz.
 Kullanıcı yerelde dev modunda telefonda deniyor (backend Mac'te, DB Railway'de `pt_db`; aynı sunucuda başka projenin DB'si de var).
 
 Sırada / açık:
