@@ -8,6 +8,7 @@ import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
 import app.pt.api.tooManyRequests
 import app.pt.credits.CreditService
+import app.pt.db.generated.Tables.PROGRAMS
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.RELATIONSHIP_REQUEST_ATTEMPTS
 import app.pt.db.generated.Tables.SESSIONS
@@ -15,9 +16,11 @@ import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.SESSION_SERIES
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.RelationshipsRecord
+import app.pt.users.ContactProfile
 import app.pt.users.User
 import app.pt.users.UserRef
 import app.pt.users.UserService
+import app.pt.users.toContactProfile
 import org.jooq.DSLContext
 import org.jooq.exception.DataAccessException
 import java.time.OffsetDateTime
@@ -44,9 +47,18 @@ data class RelationshipView(
     val endedAt: OffsetDateTime?,
     /** Kullanılabilir paket hakkı; ilişkinin hiç paketi yoksa null. */
     val creditsRemaining: Int?,
+    /** Hocanın bu öğrenciye atadığı program; yoksa veya arşivlendiyse null. */
+    val assignedProgram: ProgramRef?,
 )
 
-/** counterpartRole: karşı tarafın rolü. "student" = ben hocayım ve öğrenci ekliyorum; "trainer" = ben öğrenciyim ve hocaya istek atıyorum. */
+data class ProgramRef(val id: UUID, val name: String)
+
+data class AssignProgramRequest(val programId: UUID?)
+
+/**
+ * Bağlantılar tek yönlüdür: sadece hoca öğrenci ekler. counterpartRole verilmezse "student" kabul edilir;
+ * "trainer" (öğrencinin hocaya istek atması) artık reddedilir.
+ */
 data class CreateRelationshipRequest(val email: String?, val counterpartRole: String?)
 
 data class RespondRequest(val accept: Boolean?)
@@ -68,10 +80,11 @@ class RelationshipService(
     fun list(me: User): List<RelationshipView> {
         val trainer = USERS.`as`("trainer")
         val student = USERS.`as`("student")
-        val rows = dsl.select(RELATIONSHIPS.asterisk(), trainer.DISPLAY_NAME, student.DISPLAY_NAME)
+        val rows = dsl.select(RELATIONSHIPS.asterisk(), trainer.DISPLAY_NAME, trainer.EMAIL, student.DISPLAY_NAME, student.EMAIL, PROGRAMS.ID, PROGRAMS.NAME)
             .from(RELATIONSHIPS)
             .join(trainer).on(trainer.ID.eq(RELATIONSHIPS.TRAINER_ID))
             .join(student).on(student.ID.eq(RELATIONSHIPS.STUDENT_ID))
+            .leftJoin(PROGRAMS).on(PROGRAMS.ID.eq(RELATIONSHIPS.ASSIGNED_PROGRAM_ID)).and(PROGRAMS.ARCHIVED.isFalse)
             .where(RELATIONSHIPS.TRAINER_ID.eq(me.id).or(RELATIONSHIPS.STUDENT_ID.eq(me.id)))
             // Gönderdiğim bekleyen veya reddedilen istekler bana gösterilmez: aksi hâlde e-postayla gönderilen
             // isteğin listede belirip belirmemesinden hedef hesabın varlığı ve ayarı anlaşılırdı.
@@ -84,12 +97,15 @@ class RelationshipService(
         val remaining = credits.remainingByRelationship(rows.map { it.get(RELATIONSHIPS.ID) })
         return rows.map { r ->
             val rel = r.into(RELATIONSHIPS)
+            // E-posta, bağlantı bittikten sonra karşı tarafa gösterilmez.
+            val showEmail = rel.status == RelationshipStatus.ACTIVE || rel.status == RelationshipStatus.PENDING
             toView(
                 rel,
                 me,
-                UserRef(rel.trainerId, r.get(trainer.DISPLAY_NAME)),
-                UserRef(rel.studentId, r.get(student.DISPLAY_NAME)),
+                UserRef(rel.trainerId, r.get(trainer.DISPLAY_NAME), r.get(trainer.EMAIL).takeIf { showEmail }),
+                UserRef(rel.studentId, r.get(student.DISPLAY_NAME), r.get(student.EMAIL).takeIf { showEmail }),
                 remaining[rel.id],
+                r.get(PROGRAMS.ID)?.let { ProgramRef(it, r.get(PROGRAMS.NAME)) },
             )
         }
     }
@@ -105,10 +121,10 @@ class RelationshipService(
         val email = body.email?.trim()?.lowercase()?.takeIf { it.contains("@") }
             ?: throw badRequest("invalid_email", "Geçerli bir e-posta girin")
         if (email == me.email?.lowercase()) throw badRequest("self_relationship", "Kendinizi ekleyemezsiniz")
-        val counterpartIsStudent = when (body.counterpartRole) {
-            "student" -> true
-            "trainer" -> false
-            else -> throw badRequest("invalid_role", "counterpartRole 'student' veya 'trainer' olmalı")
+        when (body.counterpartRole ?: "student") {
+            "student" -> Unit
+            "trainer" -> throw badRequest("trainer_request_not_allowed", "Bağlantıyı hoca kurar. Hocanızdan davet kodu isteyin.")
+            else -> throw badRequest("invalid_role", "counterpartRole 'student' olmalı")
         }
 
         val since = OffsetDateTime.now().minusHours(24)
@@ -126,7 +142,7 @@ class RelationshipService(
 
         val other = users.findByEmail(email)?.takeIf { it.acceptsEmailRequests && it.id != me.id }
             ?: return EmailRequestResult()
-        val (trainerId, studentId) = if (counterpartIsStudent) me.id to other.id else other.id to me.id
+        val (trainerId, studentId) = me.id to other.id
         val id = UUID.randomUUID()
         try {
             dsl.insertInto(RELATIONSHIPS)
@@ -205,6 +221,38 @@ class RelationshipService(
         return get(me, id)
     }
 
+    /** Hoca, aktif bağlantıdaki öğrenciye kendi programlarından birini atar; `programId` null ise atamayı kaldırır. */
+    fun assignProgram(me: User, id: UUID, body: AssignProgramRequest): RelationshipView {
+        val rel = loadForParty(me, id)
+        if (rel.trainerId != me.id) throw forbidden("Sadece hoca program atayabilir")
+        if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
+        val programId = body.programId
+        if (programId != null) {
+            val owned = dsl.fetchExists(
+                dsl.selectFrom(PROGRAMS)
+                    .where(PROGRAMS.ID.eq(programId))
+                    .and(PROGRAMS.TRAINER_ID.eq(me.id))
+                    .and(PROGRAMS.ARCHIVED.isFalse),
+            )
+            if (!owned) throw notFound("Program bulunamadı")
+        }
+        dsl.update(RELATIONSHIPS)
+            .set(RELATIONSHIPS.ASSIGNED_PROGRAM_ID, programId)
+            .where(RELATIONSHIPS.ID.eq(id))
+            .execute()
+        return get(me, id)
+    }
+
+    /** Karşı tarafın profili (e-posta, doğum tarihi, cinsiyet, telefon); sadece bağlantı aktifken. */
+    fun counterpartProfile(me: User, id: UUID): ContactProfile {
+        val rel = requireActiveForParty(me, id)
+        val otherId = if (rel.trainerId == me.id) rel.studentId else rel.trainerId
+        return users.get(otherId)?.toContactProfile() ?: throw notFound("Kullanıcı bulunamadı")
+    }
+
+    /** Kullanıcının taraf olduğu ilişki (durumu ne olursa olsun). */
+    fun requireParty(me: User, id: UUID): RelationshipsRecord = loadForParty(me, id)
+
     /** Ders planlamak için: kullanıcının taraf olduğu aktif ilişkiyi döndürür. */
     fun requireActiveForParty(me: User, id: UUID): RelationshipsRecord {
         val rel = loadForParty(me, id)
@@ -219,7 +267,14 @@ class RelationshipService(
         return rel
     }
 
-    private fun toView(rel: RelationshipsRecord, me: User, trainer: UserRef, student: UserRef, creditsRemaining: Int?) = RelationshipView(
+    private fun toView(
+        rel: RelationshipsRecord,
+        me: User,
+        trainer: UserRef,
+        student: UserRef,
+        creditsRemaining: Int?,
+        assignedProgram: ProgramRef?,
+    ) = RelationshipView(
         id = rel.id,
         trainer = trainer,
         student = student,
@@ -231,5 +286,6 @@ class RelationshipService(
         startedAt = rel.startedAt,
         endedAt = rel.endedAt,
         creditsRemaining = creditsRemaining,
+        assignedProgram = assignedProgram,
     )
 }

@@ -108,6 +108,8 @@ data class SessionView(
     val canMarkAttendance: Boolean,
 )
 
+const val HISTORY_LIMIT = 50
+
 class SessionService(
     private val dsl: DSLContext,
     private val relationships: RelationshipService,
@@ -129,6 +131,21 @@ class SessionService(
                 .and(SESSIONS.ENDS_AT.gt(start))
                 .and(SESSIONS.STATUS.ne(SessionStatus.REJECTED)),
         )
+    }
+
+    /** Bir bağlantının geçmiş dersleri (yapılan ve gelinmeyen), en yeniden eskiye, en fazla [HISTORY_LIMIT]. */
+    fun history(me: User, relationshipId: UUID): List<SessionView> {
+        relationships.requireParty(me, relationshipId)
+        val ids = dsl.select(SESSIONS.ID)
+            .from(SESSIONS)
+            .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
+            .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
+            .and(SESSIONS.STARTS_AT.lt(OffsetDateTime.now(clock)))
+            .and(SESSIONS.STATUS.`in`(SessionStatus.COMPLETED, SessionStatus.NO_SHOW))
+            .orderBy(SESSIONS.STARTS_AT.desc())
+            .limit(HISTORY_LIMIT)
+            .fetch(SESSIONS.ID)
+        return byIds(me, ids).sortedByDescending { it.startsAt }
     }
 
     fun get(me: User, id: UUID): SessionView {

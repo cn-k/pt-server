@@ -258,4 +258,18 @@ class CreditApiTest {
         assertEquals(0, c["remaining"].asInt())
         assertEquals(12, c["policy"]["cancelWindowHours"].asInt())
     }
+
+    @Test
+    fun `baglantinin gecmis dersleri en yeniden eskiye doner`() {
+        val p = pair()
+        val start = nextMondayAt(11)
+        val (first, second) = listOf(scheduled(p, start), scheduled(p, start.plusHours(2))).map { it.single()["id"].asText() }
+        assertEquals(0, t.get("/api/relationships/${p.relId}/history", p.trainer).body.size())
+
+        t.clock.now = start.plusHours(4).toInstant()
+        t.sessions.completePastSessions()
+        val history = t.get("/api/relationships/${p.relId}/history", p.student).body
+        assertEquals(listOf(second, first), history.map { it["id"].asText() })
+        assertEquals(404, t.get("/api/relationships/${p.relId}/history", "yabanci-gecmis@ornek.com").status)
+    }
 }

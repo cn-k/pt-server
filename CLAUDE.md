@@ -17,7 +17,10 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
   202 yanıtını döner (hesap yok, ayar kapalı, bağlantı zaten var, iletildi); günde 10 deneme (`relationship_request_attempts`, hedef ne olursa olsun sayılır).
   Gönderenin bekleyen/reddedilen istekleri kendi listesinde görünmez. Hesabın varlığını sızdıran bir yanıt eklemeyin. Ana yol davet linki/kodu.
 - Gelir modeli: karar dokümanında. Öğrenci ücretsiz; hoca aktif öğrenci sayısına göre kademeli abonelik; kurum hoca başına.
-- Bağlantı: hoca davet kodu/linki üretir (6 karakter, 7 gün, tek kullanım) ya da e-postayla istek atar; her iki yönde istek olabilir.
+- Bağlantı tek yönlü: sadece hoca öğrenci ekler. Hoca davet kodu/linki üretir (6 karakter, 7 gün, tek kullanım) ya da e-postayla istek atar; öğrenci kodu girer veya isteği kabul eder. Öğrencinin hocaya istek atması (`counterpartRole: "trainer"`) 400 `trainer_request_not_allowed` döner.
+- Kişisel bilgiler (V7): `users.birth_date`, `gender` (female/male/other), `phone`; hepsi isteğe bağlı, `PATCH /api/me` ile (boş metin temizler). Karşı taraf `GET /api/relationships/{id}/profile` ile sadece bağlantı aktifken görür (değilse 409). Ölçümler (kilo vb.) henüz yok: sağlık verisi sayılabilir, KVKK netleşmeden yazılmayacak.
+- `GET /api/relationships/{id}/history`: bağlantının geçmiş dersleri (yapılan ve gelinmeyen), en yeni 50.
+- Bağlantı listesinde karşı tarafın e-postası (`UserRef.email`) sadece bağlantı aktifken veya bekliyorken gösterilir; bitince null.
   İlişki durumları: pending → active → ended (veya rejected). Bitince geçmiş dersler eski hoca adıyla iki tarafta da kalır.
 - Dersler: 30 dk ızgara, süre 30'un katı (30–240, varsayılan 60). 1 ders = 1 hak (süreden bağımsız). Saatler UTC saklanır, Europe/Istanbul gösterilir.
   Tek seferlik veya haftalık seri. Seri + istisna modeli: "sadece bu" / "bu ve sonrası" iptali. Seriler 12 hafta ileriye üretilir (Jobs, saatlik).
@@ -26,6 +29,8 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
   İptal/gelmemede hocanın kuralına göre iade veya yanar (burned). Paket eklendiği günden itibaren dersleri karşılar
   (geçmiş derslere düşülmez). Birden fazla pakette önce son kullanma tarihi en yakın olan. Hak devri yok, kapatma var. Fiyat sadece kayıt.
 - Program: hoca şablon yazar (günler, egzersizler, hedef set/tekrar/kg/süre). Program günü derse KOPYALANIR (şablon sonradan değişse ders değişmez).
+- Hoca aktif bağlantıdaki öğrenciye bir program atayabilir (`relationships.assigned_program_id`, bağlantı başına en fazla bir; arşivlenen program atanmış görünmez). Derse antrenman eklerken önce atanmış program gösterilir, istenirse başka program seçilir.
+- Pasif öğrenci = bağlantısı biten (`ended`). Yeniden başlamak için yeni davet; yeni bağlantı yeni bir kayıttır, eski paketlerin kalan hakları ona taşınmaz.
   Setleri hoca ve öğrenci tek tek girer. Set girilmiş antrenman değiştirilemez/kaldırılamaz.
 - Grup dersi ve deneme dersi: veri modeli destekler (session_participants çok satır, relationship_id null olabilir), arayüzde yok.
 - Sadece Türkçe, sadece Türkiye.
@@ -62,7 +67,7 @@ Gizli bilgiler `.env`'de (git'e girmez) veya Railway değişkenlerinde. Değerle
 
 ## Durum (2026-12-15)
 
-Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor; V4 ve V5 için eklenen testler yerelde henüz çalıştırılmadı (yerelde test DB'si yok, Docker kapalıydı).
+Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), öğrenciye program atama (V6), kişisel bilgiler ve antrenman geçmişi (V7), bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor; V4-V7 ve tek yönlü bağlantı için eklenen testler yerelde henüz çalıştırılmadı (yerelde test DB'si yok, Docker kapalıydı).
 Yerelde derlemek için JDK 21 gerekir (`JAVA_HOME=~/.sdkman/candidates/java/21.0.5-tem`); varsayılan Java 11 ile Gradle çalışmaz.
 Kullanıcı yerelde dev modunda telefonda deniyor (backend Mac'te, DB Railway'de `pt_db`; aynı sunucuda başka projenin DB'si de var).
 

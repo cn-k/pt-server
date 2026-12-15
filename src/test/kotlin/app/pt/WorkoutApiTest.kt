@@ -240,4 +240,35 @@ class WorkoutApiTest {
         assertEquals(200, t.get("/api/sessions/$sessionId/workout", p.student).status)
         assertEquals(404, t.get("/api/sessions/$sessionId/workout", "yabanci@ornek.com").status)
     }
+
+    @Test
+    fun `hoca ogrenciye program atar ve kaldirir, arsivlenen program gorunmez`() {
+        val p = pair()
+        val programId = pullDayProgram(p.trainer)["id"].asText()
+        fun assigned(email: String) =
+            t.get("/api/relationships", email).body.first { it["id"].asText() == p.relId }["assignedProgram"]
+
+        assertTrue(assigned(p.trainer).isNull)
+
+        val res = t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to programId))
+        assertEquals(200, res.status, res.body.toString())
+        assertEquals("Hipertrofi 3 gün", res.body["assignedProgram"]["name"].asText())
+        assertEquals(programId, assigned(p.student)["id"].asText())
+
+        // Öğrenci atayamaz, hoca başkasının programını atayamaz.
+        assertEquals(403, t.put("/api/relationships/${p.relId}/program", p.student, mapOf("programId" to programId)).status)
+        val other = pair()
+        val foreign = pullDayProgram(other.trainer)["id"].asText()
+        assertEquals(404, t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to foreign)).status)
+
+        // Program arşivlenince atama görünmez.
+        assertEquals(204, t.delete("/api/programs/$programId", p.trainer).status)
+        assertTrue(assigned(p.trainer).isNull)
+
+        val second = pullDayProgram(p.trainer)["id"].asText()
+        t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to second))
+        val cleared = t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to null))
+        assertEquals(200, cleared.status)
+        assertTrue(cleared.body["assignedProgram"].isNull)
+    }
 }

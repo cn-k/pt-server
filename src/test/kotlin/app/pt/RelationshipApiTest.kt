@@ -112,12 +112,28 @@ class RelationshipApiTest {
         assertEquals("active", accepted.body["status"].asText())
         assertEquals("active", t.get("/api/relationships", "hoca3@ornek.com").body[0]["status"].asText())
 
+        // Bağlantı aktifken iki taraf da birbirinin e-postasını görür.
+        assertEquals("ogrenci3@ornek.com", t.get("/api/relationships", "hoca3@ornek.com").body[0]["student"]["email"].asText())
+        assertEquals("hoca3@ornek.com", studentList[0]["trainer"]["email"].asText())
+
         // Aynı çift için ikinci istek yeni bağlantı açmaz, yanıt yine aynıdır.
-        t.patch("/api/me", "hoca3@ornek.com", mapOf("acceptsEmailRequests" to true))
-        val dup = emailRequest("ogrenci3@ornek.com", "hoca3@ornek.com", "trainer")
+        val dup = emailRequest("hoca3@ornek.com", "ogrenci3@ornek.com")
         assertEquals(202, dup.status)
         assertEquals(EMAIL_REQUEST_MESSAGE, dup.body["message"].asText())
         assertEquals(1, t.get("/api/relationships", "ogrenci3@ornek.com").body.size())
+
+        // Bağlantı bitince e-posta gösterilmez.
+        t.post("/api/relationships/$id/end", "hoca3@ornek.com")
+        assertTrue(t.get("/api/relationships", "hoca3@ornek.com").body[0]["student"]["email"].isNull)
+    }
+
+    @Test
+    fun `ogrenci hocaya e-postayla istek gonderemez`() {
+        t.patch("/api/me", "hoca6@ornek.com", mapOf("acceptsEmailRequests" to true))
+        val res = emailRequest("ogrenci6@ornek.com", "hoca6@ornek.com", "trainer")
+        assertEquals(400, res.status)
+        assertEquals("trainer_request_not_allowed", res.body["error"]["code"].asText())
+        assertEquals(0, t.get("/api/relationships", "hoca6@ornek.com").body.size())
     }
 
     @Test
@@ -158,5 +174,35 @@ class RelationshipApiTest {
         assertEquals(false, on.body["isTrainer"].asBoolean())
         val off = t.patch("/api/me", "ayar@ornek.com", mapOf("acceptsEmailRequests" to false))
         assertEquals(false, off.body["acceptsEmailRequests"].asBoolean())
+    }
+
+    @Test
+    fun `kisisel bilgiler kaydedilir, temizlenir ve sadece aktif baglantida karsi tarafa gorunur`() {
+        val saved = t.patch(
+            "/api/me",
+            "profil-ogrenci@ornek.com",
+            mapOf("birthDate" to "1995-04-12", "gender" to "female", "phone" to "+90 532 000 00 00"),
+        )
+        assertEquals(200, saved.status, saved.body.toString())
+        assertEquals("1995-04-12", saved.body["birthDate"].asText())
+        assertEquals("female", saved.body["gender"].asText())
+
+        assertEquals("invalid_birth_date", t.patch("/api/me", "profil-ogrenci@ornek.com", mapOf("birthDate" to "2999-01-01")).body["error"]["code"].asText())
+        assertEquals("invalid_gender", t.patch("/api/me", "profil-ogrenci@ornek.com", mapOf("gender" to "x")).body["error"]["code"].asText())
+        assertEquals("invalid_phone", t.patch("/api/me", "profil-ogrenci@ornek.com", mapOf("phone" to "abc")).body["error"]["code"].asText())
+
+        val code = t.post("/api/invites", "profil-hoca@ornek.com").body["code"].asText()
+        val relId = t.post("/api/invites/accept", "profil-ogrenci@ornek.com", mapOf("code" to code)).body["id"].asText()
+        val profile = t.get("/api/relationships/$relId/profile", "profil-hoca@ornek.com").body
+        assertEquals("profil-ogrenci@ornek.com", profile["email"].asText())
+        assertEquals("+90 532 000 00 00", profile["phone"].asText())
+        assertEquals(200, t.get("/api/relationships/$relId/profile", "profil-ogrenci@ornek.com").status)
+
+        val cleared = t.patch("/api/me", "profil-ogrenci@ornek.com", mapOf("phone" to ""))
+        assertTrue(cleared.body["phone"].isNull)
+        assertEquals("female", cleared.body["gender"].asText())
+
+        t.post("/api/relationships/$relId/end", "profil-hoca@ornek.com")
+        assertEquals(409, t.get("/api/relationships/$relId/profile", "profil-hoca@ornek.com").status)
     }
 }

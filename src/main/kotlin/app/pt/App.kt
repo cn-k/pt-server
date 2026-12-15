@@ -17,6 +17,7 @@ import app.pt.programs.ProgramInput
 import app.pt.programs.ProgramService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
+import app.pt.relationships.AssignProgramRequest
 import app.pt.relationships.CreateRelationshipRequest
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
@@ -112,6 +113,15 @@ class ApiServer(
         }
         app.post("/api/relationships/{id}/respond") { ctx ->
             ctx.json(relationships.respond(ctx.user(), ctx.uuidParam("id"), ctx.body<RespondRequest>()))
+        }
+        app.get("/api/relationships/{id}/profile") { ctx ->
+            ctx.json(relationships.counterpartProfile(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.get("/api/relationships/{id}/history") { ctx ->
+            ctx.json(sessions.history(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.put("/api/relationships/{id}/program") { ctx ->
+            ctx.json(relationships.assignProgram(ctx.user(), ctx.uuidParam("id"), ctx.body<AssignProgramRequest>()))
         }
         app.post("/api/relationships/{id}/end") { ctx ->
             ctx.json(relationships.end(ctx.user(), ctx.uuidParam("id")))
