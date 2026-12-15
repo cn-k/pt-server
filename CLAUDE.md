@@ -18,7 +18,12 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
   Gönderenin bekleyen/reddedilen istekleri kendi listesinde görünmez. Hesabın varlığını sızdıran bir yanıt eklemeyin. Ana yol davet linki/kodu.
 - Gelir modeli: karar dokümanında. Öğrenci ücretsiz; hoca aktif öğrenci sayısına göre kademeli abonelik; kurum hoca başına.
 - Bağlantı tek yönlü: sadece hoca öğrenci ekler. Hoca davet kodu/linki üretir (6 karakter, 7 gün, tek kullanım) ya da e-postayla istek atar; öğrenci kodu girer veya isteği kabul eder. Öğrencinin hocaya istek atması (`counterpartRole: "trainer"`) 400 `trainer_request_not_allowed` döner.
-- Kişisel bilgiler (V7): `users.birth_date`, `gender` (female/male/other), `phone`; hepsi isteğe bağlı, `PATCH /api/me` ile (boş metin temizler). Karşı taraf `GET /api/relationships/{id}/profile` ile sadece bağlantı aktifken görür (değilse 409). Ölçümler (kilo vb.) henüz yok: sağlık verisi sayılabilir, KVKK netleşmeden yazılmayacak.
+- Kişisel bilgiler (V7): `users.birth_date`, `gender` (female/male/other), `phone`; hepsi isteğe bağlı, `PATCH /api/me` ile (boş metin temizler). Karşı taraf `GET /api/relationships/{id}/profile` ile sadece bağlantı aktifken görür (değilse 409).
+- `GET /api/relationships/{id}/metrics`: ders metrikleri (bu ay/toplam yapılan, gelmeme, geç iptal, gelme oranı, son 8 haftanın haftalık ortalaması).
+- `GET /api/me/summary?from&to`: hoca özeti. Satılan paket, tutar (fiyatı girilenler), yapılan ders ve kullanılan hak döneme göre; aktif öğrenci, kalan toplam hak ve en fazla 1 hakkı kalanlar bugünün durumu.
+- Vücut ölçümleri (V8, `body_measurements`, `measurements/MeasurementService`): kilo, yağ oranı, bel, kalça, göğüs, kol, bacak; en az biri zorunlu, tarih gelecekte olamaz. Ölçüm bağlantının öğrencisine aittir (`user_id`). Öğrenci kendi ölçümlerini her zaman görür ve girer; hoca sadece bağlantı aktifken (değilse 409). Silmeyi sadece giren kişi ya da öğrencinin kendisi yapar. Kullanıcı silinince ölçümleri de silinir (CASCADE). `GET/POST /api/relationships/{id}/measurements`, `DELETE /api/measurements/{id}`.
+- Antrenman gelişimi (`programs/ProgressService`, `GET /api/relationships/{id}/progress?window=N`, varsayılan 4, en fazla 20): yapılmış (completed) ve setleri girilmiş derslerden. Hacim = ağırlık × tekrar (sadece weight_reps). Son N antrenmanın hacmi önceki N ile karşılaştırılır (önceki N dolmazsa null). Egzersiz başına pencerede yapıldığı ilk ve son antrenmandaki en iyi set (weight_reps: en ağır kg, reps: en çok tekrar, time: en uzun sn) ve Epley tahmini 1RM. Bağlantı bitince hoca göremez (403), öğrenci görür.
+- KVKK: ölçümler sağlık verisi sayılabilir; kullanıcı KVKK incelemesini sonraya bıraktı (açık rıza metni, saklama süresi, hesap silme akışı). Mağazaya çıkmadan önce ele alınmalı.
 - `GET /api/relationships/{id}/history`: bağlantının geçmiş dersleri (yapılan ve gelinmeyen), en yeni 50.
 - Bağlantı listesinde karşı tarafın e-postası (`UserRef.email`) sadece bağlantı aktifken veya bekliyorken gösterilir; bitince null.
   İlişki durumları: pending → active → ended (veya rejected). Bitince geçmiş dersler eski hoca adıyla iki tarafta da kalır.
@@ -67,7 +72,7 @@ Gizli bilgiler `.env`'de (git'e girmez) veya Railway değişkenlerinde. Değerle
 
 ## Durum (2026-12-15)
 
-Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), öğrenciye program atama (V6), kişisel bilgiler ve antrenman geçmişi (V7), bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor; V4-V7 ve tek yönlü bağlantı için eklenen testler yerelde henüz çalıştırılmadı (yerelde test DB'si yok, Docker kapalıydı).
+Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), öğrenciye program atama (V6), kişisel bilgiler ve antrenman geçmişi (V7), öğrenci metrikleri ve hoca özeti, bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor; V4-V7 ve tek yönlü bağlantı için eklenen testler yerelde henüz çalıştırılmadı (yerelde test DB'si yok, Docker kapalıydı).
 Yerelde derlemek için JDK 21 gerekir (`JAVA_HOME=~/.sdkman/candidates/java/21.0.5-tem`); varsayılan Java 11 ile Gradle çalışmaz.
 Kullanıcı yerelde dev modunda telefonda deniyor (backend Mac'te, DB Railway'de `pt_db`; aynı sunucuda başka projenin DB'si de var).
 

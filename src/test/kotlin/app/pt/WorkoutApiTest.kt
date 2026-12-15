@@ -5,7 +5,10 @@ import com.fasterxml.jackson.databind.JsonNode
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
+import java.math.BigDecimal
 import java.time.DayOfWeek
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -226,6 +229,40 @@ class WorkoutApiTest {
         assertTrue(w2["exercises"][1]["previous"].isNull)
         // İlk derste "önceki" yok (ondan önce ders yok).
         assertTrue(t.get("/api/sessions/$first/workout", p.student).body["workout"]["exercises"][0]["previous"].isNull)
+    }
+
+    @Test
+    fun `gelisim yapilan derslerdeki setlerden hesaplanir`() {
+        val p = pair()
+        val dayId = pullDayProgram(p.trainer)["days"][0]["id"].asText()
+        val ids = (0L..2L).map { scheduledSession(p, weekOffset = it) }
+        // Her hafta curl ağırlığı artar: 10, 12.5, 15 kg × 10 tekrar, iki set.
+        listOf(10.0, 12.5, 15.0).zip(ids).forEach { (kg, id) ->
+            val ex = t.put("/api/sessions/$id/workout", p.trainer, mapOf("programDayId" to dayId)).body["workout"]["exercises"][0]["id"].asText()
+            t.put("/api/sessions/$id/workout/exercises/$ex/sets/1", p.student, mapOf("weightKg" to kg, "reps" to 10))
+            t.put("/api/sessions/$id/workout/exercises/$ex/sets/2", p.student, mapOf("weightKg" to kg, "reps" to 8))
+        }
+        // Henüz yapılmamış dersler sayılmaz.
+        assertEquals(0, t.get("/api/relationships/${p.relId}/progress", p.trainer).body["workoutsInWindow"].asInt())
+
+        t.clock.now = Instant.now().plus(Duration.ofDays(40))
+        t.sessions.completePastSessions()
+        val progress = t.get("/api/relationships/${p.relId}/progress?window=2", p.student)
+        assertEquals(200, progress.status, progress.body.toString())
+        assertEquals(2, progress.body["workoutsInWindow"].asInt())
+        // Son iki antrenman: (12.5 + 15) × 18 = 495 kg; önceki tek antrenman pencereyi doldurmaz.
+        assertEquals(0, BigDecimal("495").compareTo(progress.body["volumeRecentKg"].decimalValue()))
+        assertTrue(progress.body["volumePreviousKg"].isNull)
+        val curl = progress.body["exercises"].single { it["name"].asText() == "Biceps Curl" }
+        assertEquals(0, BigDecimal("12.5").compareTo(curl["first"].decimalValue()))
+        assertEquals(0, BigDecimal("15").compareTo(curl["last"].decimalValue()))
+        assertEquals(3, progress.body["recentWorkouts"].size())
+
+        assertEquals(400, t.get("/api/relationships/${p.relId}/progress?window=0", p.trainer).status)
+        t.post("/api/relationships/${p.relId}/end", p.student)
+        assertEquals(403, t.get("/api/relationships/${p.relId}/progress", p.trainer).status)
+        assertEquals(200, t.get("/api/relationships/${p.relId}/progress", p.student).status)
+        t.clock.now = Instant.now()
     }
 
     @Test

@@ -3,6 +3,8 @@ package app.pt
 import app.pt.auth.DevTokenVerifier
 import app.pt.config.AppConfig
 import app.pt.credits.CreditService
+import app.pt.measurements.MeasurementService
+import app.pt.programs.ProgressService
 import app.pt.config.AuthMode
 import app.pt.config.DatabaseUrl
 import app.pt.db.Database
@@ -60,6 +62,8 @@ class TestApp : AutoCloseable {
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
             ProgramService(database.dsl), WorkoutService(database.dsl), credits,
+            MeasurementService(database.dsl, relationships, clock),
+            ProgressService(database.dsl, relationships),
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"
     }

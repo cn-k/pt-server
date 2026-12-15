@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.TestInstance
+import java.math.BigDecimal
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -272,4 +273,42 @@ class CreditApiTest {
         assertEquals(listOf(second, first), history.map { it["id"].asText() })
         assertEquals(404, t.get("/api/relationships/${p.relId}/history", "yabanci-gecmis@ornek.com").status)
     }
+
+    @Test
+    fun `hoca ozeti ve ogrenci metrikleri derslerden ve paketlerden hesaplanir`() {
+        val p = pair()
+        addPackage(p, 2, mapOf("price" to 1500))
+        addPackage(p, 1)
+        val start = nextMondayAt(11)
+        val (done, missed) = listOf(scheduled(p, start), scheduled(p, start.plusHours(2))).map { it.single()["id"].asText() }
+        t.clock.now = start.plusHours(4).toInstant()
+        t.sessions.completePastSessions()
+        assertEquals(200, t.post("/api/sessions/$missed/attendance", p.trainer, mapOf("attended" to false)).status)
+        assertEquals("consumed", session(done, p.trainer)["creditState"].asText())
+
+        val summary = t.get("/api/me/summary", p.trainer).body
+        assertEquals(2, summary["packagesSold"].asInt())
+        assertEquals(0, BigDecimal("1500").compareTo(summary["revenue"].decimalValue()))
+        assertEquals(1, summary["packagesWithoutPrice"].asInt())
+        assertEquals(1, summary["lessonsCompleted"].asInt())
+        assertEquals(2, summary["creditsUsed"].asInt())
+        assertEquals(1, summary["activeStudents"].asInt())
+        assertEquals(1, summary["remainingCredits"].asInt())
+        assertEquals(p.relId, summary["lowCreditStudents"][0]["relationshipId"].asText())
+
+        // Dönem dışında kalan paket ve ders sayılmaz.
+        val future = start.plusYears(1).toOffsetDateTime()
+        val empty = t.get("/api/me/summary?from=${enc(future)}&to=${enc(future.plusMonths(1))}", p.trainer).body
+        assertEquals(0, empty["packagesSold"].asInt())
+        assertEquals(0, empty["lessonsCompleted"].asInt())
+        assertEquals(1, empty["remainingCredits"].asInt())
+
+        val metrics = t.get("/api/relationships/${p.relId}/metrics", p.student).body
+        assertEquals(1, metrics["completedTotal"].asInt())
+        assertEquals(1, metrics["noShowTotal"].asInt())
+        assertEquals(0.5, metrics["attendanceRate"].asDouble())
+        assertEquals(404, t.get("/api/relationships/${p.relId}/metrics", "yabanci-metrik@ornek.com").status)
+    }
+
+    private fun enc(t: java.time.OffsetDateTime) = java.net.URLEncoder.encode(t.toString(), Charsets.UTF_8)
 }

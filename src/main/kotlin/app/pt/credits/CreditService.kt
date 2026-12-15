@@ -10,6 +10,7 @@ import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.TRAINER_SETTINGS
+import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.PackagesRecord
 import app.pt.db.generated.tables.records.RelationshipsRecord
 import app.pt.sessions.SessionRules
@@ -40,6 +41,29 @@ object LedgerKind {
     const val BURN = "burn"
     const val ADJUST = "adjust"
 }
+
+/**
+ * Hocanın işi özeti. Dönem (from/to) yalnızca satılan paketlere ve yapılan derslere uygulanır;
+ * kalan hak ve paketi bitmek üzere olan öğrenci sayısı her zaman bugünün durumudur.
+ */
+data class TrainerSummary(
+    val packagesSold: Int,
+    /** Fiyatı girilmiş paketlerin toplamı. */
+    val revenue: BigDecimal,
+    /** Fiyatı girilmemiş satılan paket sayısı (toplamda yok). */
+    val packagesWithoutPrice: Int,
+    val lessonsCompleted: Int,
+    /** Kullanılan ve yanan haklar. */
+    val creditsUsed: Int,
+    val activeStudents: Int,
+    val remainingCredits: Int,
+    /** Paketi olan ve en fazla [LOW_CREDIT_THRESHOLD] hakkı kalan aktif öğrenciler. */
+    val lowCreditStudents: List<LowCreditStudent>,
+)
+
+data class LowCreditStudent(val relationshipId: UUID, val studentId: UUID, val displayName: String, val remaining: Int)
+
+const val LOW_CREDIT_THRESHOLD = 1
 
 object PackageStatus {
     const val ACTIVE = "active"
@@ -214,6 +238,58 @@ class CreditService(
     }
 
     /** İlişkilerin kullanılabilir kalan hakları (bağlantı listesinde göstermek için). Paketi olmayan ilişki listede yer almaz. */
+    fun trainerSummary(me: User, from: OffsetDateTime?, to: OffsetDateTime?): TrainerSummary {
+        if (from != null && to != null && !to.isAfter(from)) throw badRequest("invalid_range", "to, from'dan sonra olmalı")
+        val start = from ?: OffsetDateTime.parse("1970-01-01T00:00:00Z")
+        val end = to ?: OffsetDateTime.parse("9999-01-01T00:00:00Z")
+
+        val sold = dsl.select(PACKAGES.PRICE)
+            .from(PACKAGES)
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(PACKAGES.RELATIONSHIP_ID))
+            .where(RELATIONSHIPS.TRAINER_ID.eq(me.id))
+            .and(PACKAGES.CREATED_AT.ge(start)).and(PACKAGES.CREATED_AT.lt(end))
+            .fetch(PACKAGES.PRICE)
+
+        val lessons = dsl.select(SESSIONS.STATUS, SESSION_PARTICIPANTS.CREDIT_STATE)
+            .from(SESSIONS)
+            .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
+            .where(SESSIONS.TRAINER_ID.eq(me.id))
+            .and(SESSIONS.STARTS_AT.ge(start)).and(SESSIONS.STARTS_AT.lt(end))
+            .and(
+                SESSIONS.STATUS.eq(STATUS_COMPLETED)
+                    .or(SESSION_PARTICIPANTS.CREDIT_STATE.`in`(CreditState.CONSUMED, CreditState.BURNED)),
+            )
+            .fetch()
+
+        val active = dsl.select(RELATIONSHIPS.ID, RELATIONSHIPS.STUDENT_ID, USERS.DISPLAY_NAME)
+            .from(RELATIONSHIPS)
+            .join(USERS).on(USERS.ID.eq(RELATIONSHIPS.STUDENT_ID))
+            .where(RELATIONSHIPS.TRAINER_ID.eq(me.id)).and(RELATIONSHIPS.STATUS.eq("active"))
+            .fetch()
+        val remaining = remainingByRelationship(active.map { it.get(RELATIONSHIPS.ID) })
+        val low = active.mapNotNull { r ->
+            val left = remaining[r.get(RELATIONSHIPS.ID)] ?: return@mapNotNull null
+            if (left > LOW_CREDIT_THRESHOLD) return@mapNotNull null
+            LowCreditStudent(
+                r.get(RELATIONSHIPS.ID),
+                r.get(RELATIONSHIPS.STUDENT_ID),
+                r.get(USERS.DISPLAY_NAME),
+                left,
+            )
+        }.sortedBy { it.remaining }
+
+        return TrainerSummary(
+            packagesSold = sold.size,
+            revenue = sold.filterNotNull().fold(BigDecimal.ZERO, BigDecimal::add),
+            packagesWithoutPrice = sold.count { it == null },
+            lessonsCompleted = lessons.count { it.get(SESSIONS.STATUS) == STATUS_COMPLETED },
+            creditsUsed = lessons.count { it.get(SESSION_PARTICIPANTS.CREDIT_STATE) in setOf(CreditState.CONSUMED, CreditState.BURNED) },
+            activeStudents = active.size,
+            remainingCredits = remaining.values.sum(),
+            lowCreditStudents = low,
+        )
+    }
+
     fun remainingByRelationship(relationshipIds: Collection<UUID>): Map<UUID, Int> {
         if (relationshipIds.isEmpty()) return emptyMap()
         return relationshipIds.associateWith { id ->

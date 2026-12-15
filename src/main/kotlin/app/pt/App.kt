@@ -10,11 +10,14 @@ import app.pt.credits.AdjustPackageRequest
 import app.pt.credits.CreatePackageRequest
 import app.pt.credits.CreditService
 import app.pt.credits.UpdatePolicyRequest
+import app.pt.measurements.CreateMeasurementRequest
+import app.pt.measurements.MeasurementService
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
 import app.pt.programs.LogSetRequest
 import app.pt.programs.ProgramInput
 import app.pt.programs.ProgramService
+import app.pt.programs.ProgressService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.AssignProgramRequest
@@ -66,6 +69,8 @@ class ApiServer(
     private val programs: ProgramService,
     private val workouts: WorkoutService,
     private val credits: CreditService,
+    private val measurements: MeasurementService,
+    private val progress: ProgressService,
 ) {
     fun create(): Javalin {
         return Javalin.create { cfg ->
@@ -92,6 +97,9 @@ class ApiServer(
         app.get("/api/me") { ctx -> ctx.json(ctx.user()) }
         app.patch("/api/me") { ctx -> ctx.json(users.updateMe(ctx.user(), ctx.body<UpdateMeRequest>())) }
 
+        app.get("/api/me/summary") { ctx ->
+            ctx.json(credits.trainerSummary(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
+        }
         app.get("/api/me/policy") { ctx -> ctx.json(credits.policy(ctx.user().id)) }
         app.put("/api/me/policy") { ctx -> ctx.json(credits.updatePolicy(ctx.user(), ctx.body<UpdatePolicyRequest>())) }
 
@@ -117,8 +125,27 @@ class ApiServer(
         app.get("/api/relationships/{id}/profile") { ctx ->
             ctx.json(relationships.counterpartProfile(ctx.user(), ctx.uuidParam("id")))
         }
+        app.get("/api/relationships/{id}/metrics") { ctx ->
+            ctx.json(sessions.metrics(ctx.user(), ctx.uuidParam("id")))
+        }
         app.get("/api/relationships/{id}/history") { ctx ->
             ctx.json(sessions.history(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.get("/api/relationships/{id}/progress") { ctx ->
+            val window = ctx.queryParam("window")?.let {
+                it.toIntOrNull() ?: throw badRequest("invalid_window", "Antrenman sayısı geçerli değil")
+            }
+            ctx.json(progress.progress(ctx.user(), ctx.uuidParam("id"), window))
+        }
+        app.get("/api/relationships/{id}/measurements") { ctx ->
+            ctx.json(measurements.list(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.post("/api/relationships/{id}/measurements") { ctx ->
+            ctx.status(201).json(measurements.create(ctx.user(), ctx.uuidParam("id"), ctx.body<CreateMeasurementRequest>()))
+        }
+        app.delete("/api/measurements/{id}") { ctx ->
+            measurements.delete(ctx.user(), ctx.uuidParam("id"))
+            ctx.status(204)
         }
         app.put("/api/relationships/{id}/program") { ctx ->
             ctx.json(relationships.assignProgram(ctx.user(), ctx.uuidParam("id"), ctx.body<AssignProgramRequest>()))

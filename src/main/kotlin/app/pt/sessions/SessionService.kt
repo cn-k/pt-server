@@ -8,6 +8,7 @@ import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
 import app.pt.credits.CreditPolicy
 import app.pt.credits.CreditService
+import app.pt.credits.CreditState
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
@@ -110,6 +111,21 @@ data class SessionView(
 
 const val HISTORY_LIMIT = 50
 
+/** Bir bağlantının ders metrikleri; mevcut derslerden hesaplanır. */
+data class RelationshipMetrics(
+    val completedTotal: Int,
+    val completedThisMonth: Int,
+    val noShowTotal: Int,
+    /** Hakkı yanan geç iptaller. */
+    val lateCancelTotal: Int,
+    /** Yapılan / (yapılan + gelmeyen + geç iptal); hiç ders yoksa null. 0..1 */
+    val attendanceRate: Double?,
+    /** Son 8 haftada haftalık ortalama yapılan ders. */
+    val weeklyAverage: Double,
+    val firstSessionAt: OffsetDateTime?,
+    val lastSessionAt: OffsetDateTime?,
+)
+
 class SessionService(
     private val dsl: DSLContext,
     private val relationships: RelationshipService,
@@ -146,6 +162,35 @@ class SessionService(
             .limit(HISTORY_LIMIT)
             .fetch(SESSIONS.ID)
         return byIds(me, ids).sortedByDescending { it.startsAt }
+    }
+
+    fun metrics(me: User, relationshipId: UUID): RelationshipMetrics {
+        relationships.requireParty(me, relationshipId)
+        val now = OffsetDateTime.now(clock)
+        val rows = dsl.select(SESSIONS.STATUS, SESSIONS.STARTS_AT, SESSION_PARTICIPANTS.CREDIT_STATE)
+            .from(SESSIONS)
+            .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
+            .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
+            .and(SESSIONS.STARTS_AT.lt(now))
+            .fetch()
+        val completed = rows.filter { it.get(SESSIONS.STATUS) == SessionStatus.COMPLETED }.map { it.get(SESSIONS.STARTS_AT) }
+        val noShow = rows.count { it.get(SESSIONS.STATUS) == SessionStatus.NO_SHOW }
+        val lateCancel = rows.count {
+            it.get(SESSIONS.STATUS) == SessionStatus.CANCELLED && it.get(SESSION_PARTICIPANTS.CREDIT_STATE) == CreditState.BURNED
+        }
+        val monthStart = now.atZoneSameInstant(zone).toLocalDate().withDayOfMonth(1).atStartOfDay(zone).toOffsetDateTime()
+        val eightWeeksAgo = now.minusWeeks(8)
+        val attended = completed.size + noShow + lateCancel
+        return RelationshipMetrics(
+            completedTotal = completed.size,
+            completedThisMonth = completed.count { !it.isBefore(monthStart) },
+            noShowTotal = noShow,
+            lateCancelTotal = lateCancel,
+            attendanceRate = if (attended == 0) null else completed.size.toDouble() / attended,
+            weeklyAverage = completed.count { it.isAfter(eightWeeksAgo) } / 8.0,
+            firstSessionAt = completed.minOrNull(),
+            lastSessionAt = completed.maxOrNull(),
+        )
     }
 
     fun get(me: User, id: UUID): SessionView {
