@@ -11,6 +11,7 @@ fun unauthorized(message: String = "Oturum açmanız gerekiyor") = ApiException(
 fun forbidden(message: String = "Bu işlem için yetkiniz yok") = ApiException(403, "forbidden", message)
 fun notFound(message: String) = ApiException(404, "not_found", message)
 fun conflict(code: String, message: String) = ApiException(409, code, message)
+fun tooManyRequests(code: String, message: String) = ApiException(429, code, message)
 
 data class ErrorBody(val error: ErrorDetail)
 data class ErrorDetail(val code: String, val message: String)

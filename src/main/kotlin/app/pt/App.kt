@@ -108,7 +108,7 @@ class ApiServer(
 
         app.get("/api/relationships") { ctx -> ctx.json(relationships.list(ctx.user())) }
         app.post("/api/relationships") { ctx ->
-            ctx.status(201).json(relationships.request(ctx.user(), ctx.body<CreateRelationshipRequest>()))
+            ctx.status(202).json(relationships.request(ctx.user(), ctx.body<CreateRelationshipRequest>()))
         }
         app.post("/api/relationships/{id}/respond") { ctx ->
             ctx.json(relationships.respond(ctx.user(), ctx.uuidParam("id"), ctx.body<RespondRequest>()))

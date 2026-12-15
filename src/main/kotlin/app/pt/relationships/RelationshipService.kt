@@ -6,8 +6,10 @@ import app.pt.api.conflict
 import app.pt.api.forbidden
 import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
+import app.pt.api.tooManyRequests
 import app.pt.credits.CreditService
 import app.pt.db.generated.Tables.RELATIONSHIPS
+import app.pt.db.generated.Tables.RELATIONSHIP_REQUEST_ATTEMPTS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.SESSION_SERIES
@@ -49,6 +51,15 @@ data class CreateRelationshipRequest(val email: String?, val counterpartRole: St
 
 data class RespondRequest(val accept: Boolean?)
 
+/** E-postayla isteğin yanıtı her durumda aynıdır; hedef hesabın var olup olmadığı anlaşılmaz. */
+data class EmailRequestResult(val message: String = EMAIL_REQUEST_MESSAGE)
+
+const val EMAIL_REQUEST_MESSAGE =
+    "Bu adres e-postayla bağlantı isteği kabul ediyorsa isteğin iletildi. Kabul edilirse bağlantılarında görünür."
+
+/** Bir kullanıcının 24 saatte gönderebileceği e-postayla istek sayısı (hedef kayıtlı olsun olmasın). */
+const val MAX_EMAIL_REQUESTS_PER_DAY = 10
+
 class RelationshipService(
     private val dsl: DSLContext,
     private val users: UserService,
@@ -62,6 +73,12 @@ class RelationshipService(
             .join(trainer).on(trainer.ID.eq(RELATIONSHIPS.TRAINER_ID))
             .join(student).on(student.ID.eq(RELATIONSHIPS.STUDENT_ID))
             .where(RELATIONSHIPS.TRAINER_ID.eq(me.id).or(RELATIONSHIPS.STUDENT_ID.eq(me.id)))
+            // Gönderdiğim bekleyen veya reddedilen istekler bana gösterilmez: aksi hâlde e-postayla gönderilen
+            // isteğin listede belirip belirmemesinden hedef hesabın varlığı ve ayarı anlaşılırdı.
+            .andNot(
+                RELATIONSHIPS.INITIATED_BY.eq(me.id)
+                    .and(RELATIONSHIPS.STATUS.`in`(RelationshipStatus.PENDING, RelationshipStatus.REJECTED)),
+            )
             .orderBy(RELATIONSHIPS.CREATED_AT.desc())
             .fetch()
         val remaining = credits.remainingByRelationship(rows.map { it.get(RELATIONSHIPS.ID) })
@@ -80,18 +97,36 @@ class RelationshipService(
     fun get(me: User, id: UUID): RelationshipView =
         list(me).firstOrNull { it.id == id } ?: throw notFound("İlişki bulunamadı")
 
-    fun request(me: User, body: CreateRelationshipRequest): RelationshipView {
-        val email = body.email?.trim()?.takeIf { it.contains("@") }
+    /**
+     * E-postayla bağlantı isteği. Yanıt, hedef hesap yokken, ayarı kapalıyken, zaten bağlantı varken ve istek
+     * iletildiğinde aynıdır. İstek sadece hedef `acceptsEmailRequests` açıksa oluşturulur.
+     */
+    fun request(me: User, body: CreateRelationshipRequest): EmailRequestResult {
+        val email = body.email?.trim()?.lowercase()?.takeIf { it.contains("@") }
             ?: throw badRequest("invalid_email", "Geçerli bir e-posta girin")
-        val other = users.findByEmail(email)
-            ?: throw notFound("Bu e-posta ile kayıtlı kullanıcı bulunamadı")
-        if (other.id == me.id) throw badRequest("self_relationship", "Kendinizi ekleyemezsiniz")
-
-        val (trainerId, studentId) = when (body.counterpartRole) {
-            "student" -> me.id to other.id
-            "trainer" -> other.id to me.id
+        if (email == me.email?.lowercase()) throw badRequest("self_relationship", "Kendinizi ekleyemezsiniz")
+        val counterpartIsStudent = when (body.counterpartRole) {
+            "student" -> true
+            "trainer" -> false
             else -> throw badRequest("invalid_role", "counterpartRole 'student' veya 'trainer' olmalı")
         }
+
+        val since = OffsetDateTime.now().minusHours(24)
+        val recent = dsl.fetchCount(
+            RELATIONSHIP_REQUEST_ATTEMPTS,
+            RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID.eq(me.id).and(RELATIONSHIP_REQUEST_ATTEMPTS.CREATED_AT.gt(since)),
+        )
+        if (recent >= MAX_EMAIL_REQUESTS_PER_DAY) {
+            throw tooManyRequests("too_many_requests", "Bugün çok fazla istek gönderdiniz. Yarın tekrar deneyin veya davet linkini paylaşın.")
+        }
+        dsl.insertInto(RELATIONSHIP_REQUEST_ATTEMPTS)
+            .set(RELATIONSHIP_REQUEST_ATTEMPTS.ID, UUID.randomUUID())
+            .set(RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID, me.id)
+            .execute()
+
+        val other = users.findByEmail(email)?.takeIf { it.acceptsEmailRequests && it.id != me.id }
+            ?: return EmailRequestResult()
+        val (trainerId, studentId) = if (counterpartIsStudent) me.id to other.id else other.id to me.id
         val id = UUID.randomUUID()
         try {
             dsl.insertInto(RELATIONSHIPS)
@@ -102,12 +137,11 @@ class RelationshipService(
                 .set(RELATIONSHIPS.INITIATED_BY, me.id)
                 .execute()
         } catch (e: DataAccessException) {
-            if (e.sqlStateOrNull() == SqlState.UNIQUE_VIOLATION) {
-                throw conflict("relationship_exists", "Bu kişiyle zaten bekleyen veya aktif bir bağlantınız var")
-            }
+            // Zaten bekleyen veya aktif bağlantı varsa da aynı yanıt döner.
+            if (e.sqlStateOrNull() == SqlState.UNIQUE_VIOLATION) return EmailRequestResult()
             throw e
         }
-        return get(me, id)
+        return EmailRequestResult()
     }
 
     fun respond(me: User, id: UUID, body: RespondRequest): RelationshipView {

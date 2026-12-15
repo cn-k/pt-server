@@ -12,12 +12,25 @@ import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
 import java.util.UUID
 
-/** `isTrainer`: kullanıcının hoca ekranlarını görme tercihi. Yetki değildir; yetki ilişkiden belirlenir. */
-data class User(val id: UUID, val email: String?, val displayName: String, val isTrainer: Boolean)
+/**
+ * `isTrainer`: kullanıcının hoca ekranlarını görme tercihi. Yetki değildir; yetki ilişkiden belirlenir.
+ * `acceptsEmailRequests`: başkaları bu kişiye e-posta adresiyle bağlantı isteği gönderebilir mi (varsayılan kapalı).
+ */
+data class User(
+    val id: UUID,
+    val email: String?,
+    val displayName: String,
+    val isTrainer: Boolean,
+    val acceptsEmailRequests: Boolean,
+)
 
 data class UserRef(val id: UUID, val displayName: String)
 
-data class UpdateMeRequest(val displayName: String? = null, val isTrainer: Boolean? = null)
+data class UpdateMeRequest(
+    val displayName: String? = null,
+    val isTrainer: Boolean? = null,
+    val acceptsEmailRequests: Boolean? = null,
+)
 
 class UserService(private val dsl: DSLContext) {
 
@@ -55,7 +68,7 @@ class UserService(private val dsl: DSLContext) {
 
     /** Sadece gönderilen alanlar değişir; en az biri gönderilmelidir. */
     fun updateMe(user: User, request: UpdateMeRequest): User {
-        if (request.displayName == null && request.isTrainer == null) {
+        if (request.displayName == null && request.isTrainer == null && request.acceptsEmailRequests == null) {
             throw badRequest("empty_update", "Değiştirilecek bir alan gönderin")
         }
         val name = request.displayName?.trim()
@@ -65,6 +78,7 @@ class UserService(private val dsl: DSLContext) {
         return dsl.update(USERS)
             .set(USERS.DISPLAY_NAME, name ?: user.displayName)
             .set(USERS.IS_TRAINER, request.isTrainer ?: user.isTrainer)
+            .set(USERS.ACCEPTS_EMAIL_REQUESTS, request.acceptsEmailRequests ?: user.acceptsEmailRequests)
             .where(USERS.ID.eq(user.id))
             .returning()
             .fetchSingle()
@@ -72,4 +86,10 @@ class UserService(private val dsl: DSLContext) {
     }
 }
 
-fun UsersRecord.toUser() = User(id = id, email = email, displayName = displayName, isTrainer = isTrainer)
+fun UsersRecord.toUser() = User(
+    id = id,
+    email = email,
+    displayName = displayName,
+    isTrainer = isTrainer,
+    acceptsEmailRequests = acceptsEmailRequests,
+)
