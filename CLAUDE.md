@@ -1,0 +1,65 @@
+# pt-server
+
+Personal trainer (PT) uygulamasının backend'i. Mobil uygulama ayrı depoda: `pt-mobile` (genelde bu klasörün yanında).
+Kurulum, çalıştırma ve API tablosu için README.md'ye bakın; bu dosya kararları ve kuralları özetler.
+
+Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajları Türkçe.
+
+## Ürün kararları (değiştirmeden önce kullanıcıya sorun)
+
+- Roller: kurum (zincir) → salon (şube) → hoca → öğrenci. Hoca birden fazla salonda çalışabilir, bağımsız hoca olabilir,
+  öğrencinin birden fazla hocası olabilir. Rol kullanıcıya değil ilişkiye bağlı: aynı kişi bir ilişkide hoca, başkasında öğrenci olabilir.
+- Bağlantı: hoca davet kodu/linki üretir (6 karakter, 7 gün, tek kullanım) ya da e-postayla istek atar; her iki yönde istek olabilir.
+  İlişki durumları: pending → active → ended (veya rejected). Bitince geçmiş dersler eski hoca adıyla iki tarafta da kalır.
+- Dersler: 30 dk ızgara, süre 30'un katı (30–240, varsayılan 60). 1 ders = 1 hak (süreden bağımsız). Saatler UTC saklanır, Europe/Istanbul gösterilir.
+  Tek seferlik veya haftalık seri. Seri + istisna modeli: "sadece bu" / "bu ve sonrası" iptali. Seriler 12 hafta ileriye üretilir (Jobs, saatlik).
+  Hoca ve öğrenci aynı saatte iki derse giremez (DB'de EXCLUDE kısıtı + servis kontrolü).
+- Paket/hak: paket hoca↔öğrenci ilişkisine ait. Onayda hak ayrılır (reserved), ders yapılınca kullanılır (consumed).
+  İptal/gelmemede hocanın kuralına göre iade veya yanar (burned). Paket eklendiği günden itibaren dersleri karşılar
+  (geçmiş derslere düşülmez). Birden fazla pakette önce son kullanma tarihi en yakın olan. Hak devri yok, kapatma var. Fiyat sadece kayıt.
+- Program: hoca şablon yazar (günler, egzersizler, hedef set/tekrar/kg/süre). Program günü derse KOPYALANIR (şablon sonradan değişse ders değişmez).
+  Setleri hoca ve öğrenci tek tek girer. Set girilmiş antrenman değiştirilemez/kaldırılamaz.
+- Grup dersi ve deneme dersi: veri modeli destekler (session_participants çok satır, relationship_id null olabilir), arayüzde yok.
+- Sadece Türkçe, sadece Türkiye.
+
+## Teknoloji
+
+Kotlin 2.4, JDK 21, Javalin 7, jOOQ 3.21 (DDLDatabase ile Flyway SQL'den kod üretimi), Flyway 13, HikariCP, Koin, Firebase Admin, PostgreSQL 17 (Railway).
+
+- `App.kt`: rotalar (Javalin 7: rotalar `cfg.routes` içinde), kimlik doğrulama `before("/api/*")`, hata eşleme.
+- `Modules.kt`: Koin bağlantıları. Servis yapıcısı değişirse buradaki `get()` sayısını ve `src/test/.../TestApp.kt`'yi güncelleyin.
+- Servisler: `users`, `relationships` (ilişki + davet), `sessions`, `programs` (program + antrenman/set), `credits` (paket, hak, iptal kuralı).
+- `CreditService` diğer servislerin işlemlerinin (transaction) içinden çağrılır: `allocate`, `onCompleted`, `onCancelled`, `onNoShow`.
+- Hata: `ApiException` yardımcıları (`badRequest`, `conflict`, `forbidden`, `notFound`); gövde `{error:{code,message}}`, mesaj Türkçe ve kullanıcıya gösterilebilir.
+- Başkasının kaydına erişim 404 döner (varlığını sızdırmamak için), rol yetkisizliği 403.
+- Kimlik: `AUTH_MODE=dev` (token `dev:eposta`) veya `firebase`. `APP_ENV=production` iken dev modu reddedilir.
+
+## Kurallar
+
+- **Uygulanmış bir migrasyon dosyasını asla değiştirmeyin.** Flyway checksum hatası verir. Değişiklik için yeni `V<n>__aciklama.sql` ekleyin.
+  `repair` önermeyin. Checksum hatası tüm dosyalarda birden çıkıyorsa yanlış veritabanına bağlanılmış olabilir (bir kez başka projenin DB'sine bağlanıldı).
+- Eklenti, EXCLUDE kısıtı, seed INSERT gibi jOOQ'un DDL ayrıştırıcısının anlamadığı SQL'i `-- [jooq ignore start]` / `-- [jooq ignore stop]` arasına alın.
+- Migrasyon değişince `./gradlew jooqCodegen` (derleme zaten tetikler).
+- Her yeni davranışa `src/test` altında API testi ekleyin (gerçek PostgreSQL ile, HTTP üzerinden). Testlerde zaman `MutableClock` ile ilerletilir.
+
+## Komutlar
+
+```bash
+./gradlew run          # .env okunur (DATABASE_URL, AUTH_MODE, FIREBASE_CREDENTIALS ...)
+./gradlew test         # TEST_DATABASE_URL gerekir; o veritabanı HER çalıştırmada silinir, asla dev/canlı DB vermeyin
+./gradlew installDist  # build/install/pt-server/bin/pt-server
+```
+
+Gizli bilgiler `.env`'de (git'e girmez) veya Railway değişkenlerinde. Değerleri sohbete veya commit'e yazmayın.
+
+## Durum (2026-12-15)
+
+Bitti: kimlik, bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor.
+Kullanıcı yerelde dev modunda telefonda deniyor (backend Mac'te, DB Railway'de `pt_db`; aynı sunucuda başka projenin DB'si de var).
+
+Sırada / açık:
+- Firebase moduna geçiş (Web app config mobilde, servis hesabı backend'de).
+- Google + Apple ile giriş (Expo Go'da çalışmaz, development build gerekir; iOS'ta Google varsa Apple da zorunlu).
+- Bildirimler (FCM/APNs, Expo Notifications).
+- Kullanılmayan tablolar: `organizations`, `gyms`, `gym_members`, `trainer_availability` — salon/kapasite ve müsaitlik mantığı henüz yazılmadı.
+- Railway'e deploy (Dockerfile hazır, Docker build hiç denenmedi). Canlı için ayrı PostgreSQL servisi önerildi.
