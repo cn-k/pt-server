@@ -26,7 +26,7 @@ class MeasurementApiTest {
         counter++
         val trainer = "olcum-hoca$counter@ornek.com"
         val student = "olcum-ogrenci$counter@ornek.com"
-        val code = t.post("/api/invites", trainer).body["code"].asText()
+        val code = t.createInvite(trainer).body["code"].asText()
         val rel = t.post("/api/invites/accept", student, mapOf("code" to code))
         assertEquals(200, rel.status)
         t.patch("/api/me", student, mapOf("healthDataConsent" to true))

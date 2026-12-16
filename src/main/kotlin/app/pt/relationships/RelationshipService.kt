@@ -19,6 +19,7 @@ import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.RelationshipsRecord
 import app.pt.users.ContactProfile
 import app.pt.users.User
+import app.pt.users.requireCanInvite
 import app.pt.users.UserRef
 import app.pt.users.UserService
 import app.pt.users.toContactProfile
@@ -138,7 +139,7 @@ class RelationshipService(
 
     /**
      * E-postayla bağlantı isteği. Yanıt, hedef hesap yokken, ayarı kapalıyken, zaten bağlantı varken ve istek
-     * iletildiğinde aynıdır. İstek sadece hedef `acceptsEmailRequests` açıksa oluşturulur.
+     * iletildiğinde aynıdır. İstek sadece hedef `acceptsEmailRequests` açıksa ve e-postası doğrulanmışsa oluşturulur.
      */
     fun request(me: User, body: CreateRelationshipRequest): EmailRequestResult {
         val email = body.email?.trim()?.lowercase()?.takeIf { it.contains("@") }
@@ -149,6 +150,7 @@ class RelationshipService(
             "trainer" -> throw badRequest("trainer_request_not_allowed", "Bağlantıyı hoca kurar. Hocanızdan davet kodu isteyin.")
             else -> throw badRequest("invalid_role", "counterpartRole 'student' olmalı")
         }
+        requireCanInvite(me)
 
         val since = OffsetDateTime.now().minusHours(24)
         val recent = dsl.fetchCount(
@@ -163,7 +165,7 @@ class RelationshipService(
             .set(RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID, me.id)
             .execute()
 
-        val other = users.findByEmail(email)?.takeIf { it.acceptsEmailRequests && it.id != me.id }
+        val other = users.findByEmail(email)?.takeIf { it.acceptsEmailRequests && it.emailVerified && it.id != me.id }
             ?: return EmailRequestResult()
         val (trainerId, studentId) = me.id to other.id
         val id = UUID.randomUUID()

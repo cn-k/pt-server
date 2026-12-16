@@ -10,7 +10,8 @@ import java.io.ByteArrayInputStream
 import java.io.File
 
 /** Doğrulanmış token'dan gelen kimlik bilgisi. */
-data class Principal(val uid: String, val email: String?, val name: String?)
+/** `emailVerified`: kimlik sağlayıcısı e-postanın bu kişiye ait olduğunu doğruladı mı. */
+data class Principal(val uid: String, val email: String?, val name: String?, val emailVerified: Boolean = false)
 
 /** Mobil uygulamadan gelen token'ı doğrular. İleride başka bir kimlik sağlayıcıya geçmek sadece bu arayüzü değiştirmeyi gerektirir. */
 interface TokenVerifier {
@@ -35,7 +36,7 @@ class FirebaseTokenVerifier(credentials: String) : TokenVerifier {
 
     override fun verify(token: String): Principal = try {
         val decoded = auth.verifyIdToken(token, true)
-        Principal(uid = decoded.uid, email = decoded.email, name = decoded.name)
+        Principal(uid = decoded.uid, email = decoded.email, name = decoded.name, emailVerified = decoded.isEmailVerified)
     } catch (e: FirebaseAuthException) {
         throw unauthorized("Oturum geçersiz veya süresi dolmuş")
     } catch (e: IllegalArgumentException) {
@@ -61,6 +62,7 @@ class DevTokenVerifier : TokenVerifier {
         if (!token.startsWith("dev:")) throw unauthorized("Geliştirme modunda token 'dev:eposta' biçiminde olmalı")
         val email = token.removePrefix("dev:").trim().lowercase()
         if (!email.contains("@")) throw unauthorized("Geliştirme token'ında geçerli bir e-posta olmalı")
-        return Principal(uid = "dev-$email", email = email, name = null)
+        // Geliştirmede e-posta sahipliği denetlenmez.
+        return Principal(uid = "dev-$email", email = email, name = null, emailVerified = true)
     }
 }

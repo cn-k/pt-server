@@ -8,6 +8,7 @@ import app.pt.api.sqlStateOrNull
 import app.pt.db.generated.Tables.INVITES
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.users.User
+import app.pt.users.requireCanInvite
 import org.jooq.DSLContext
 import org.jooq.exception.DataAccessException
 import java.security.SecureRandom
@@ -31,6 +32,7 @@ class InviteService(
     private val random = SecureRandom()
 
     fun create(me: User): InviteView {
+        requireCanInvite(me)
         val expiresAt = OffsetDateTime.now().plus(VALIDITY)
         repeat(5) {
             val code = newCode()

@@ -98,6 +98,14 @@ class TestApp : AutoCloseable {
     }
 
     fun get(path: String, email: String?) = send("GET", path, email, null)
+
+    /** Davet göndermek için ad soyad gerekir (e-posta dev modunda zaten doğrulanmış sayılır). */
+    fun readyToInvite(email: String) = patch("/api/me", email, mapOf("displayName" to "Hoca ${email.substringBefore('@')}"))
+
+    fun createInvite(email: String): Response {
+        readyToInvite(email)
+        return post("/api/invites", email)
+    }
     fun post(path: String, email: String?, body: Any? = emptyMap<String, Any>()) = send("POST", path, email, body)
     fun patch(path: String, email: String?, body: Any?) = send("PATCH", path, email, body)
     fun put(path: String, email: String?, body: Any? = emptyMap<String, Any>()) = send("PUT", path, email, body)

@@ -36,7 +36,7 @@ class WorkoutApiTest {
         counter++
         val trainer = "w-hoca$counter@ornek.com"
         val student = "w-ogrenci$counter@ornek.com"
-        val code = t.post("/api/invites", trainer).body["code"].asText()
+        val code = t.createInvite(trainer).body["code"].asText()
         val relId = t.post("/api/invites/accept", student, mapOf("code" to code)).body["id"].asText()
         return Pair(trainer, student, relId)
     }

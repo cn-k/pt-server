@@ -1,5 +1,6 @@
 package app.pt.users
 
+import app.pt.api.ApiException
 import app.pt.api.SqlState
 import app.pt.api.badRequest
 import app.pt.api.conflict
@@ -35,6 +36,8 @@ data class User(
     val privacyAcceptedVersion: String? = null,
     /** Vücut ölçümleri (sağlık verisi) için açık rıza verildi mi? */
     val healthDataConsent: Boolean = false,
+    /** E-posta adresinin bu kişiye ait olduğu doğrulandı mı (Firebase). */
+    val emailVerified: Boolean = false,
 )
 
 /** Karşı tarafın profili; sadece aktif bağlantıda gösterilir. */
@@ -69,7 +72,11 @@ data class FeedbackRequest(val message: String?, val appVersion: String? = null,
 val GENDERS = setOf("female", "male", "other")
 private val PHONE_PATTERN = Regex("^\\+?[0-9 ()-]{7,20}$")
 
-class UserService(private val dsl: DSLContext) {
+/**
+ * `linkDevAccounts`: geliştirme ortamında Firebase'e geçerken, aynı e-postalı "dev-" hesabı yeni Firebase hesabına bağlanır
+ * (deneme verisi kaybolmasın diye). Canlı ortamda kapalıdır: orada dev hesabı yoktur, olsa da e-postası doğrulanmamıştır.
+ */
+class UserService(private val dsl: DSLContext, private val linkDevAccounts: Boolean = false) {
 
     /** Token'daki kişiyi kullanıcı tablosunda bulur, yoksa oluşturur. Her API isteğinde çağrılır. */
     fun ensure(principal: Principal): User {
@@ -83,18 +90,37 @@ class UserService(private val dsl: DSLContext) {
                 .set(USERS.FIREBASE_UID, principal.uid)
                 .set(USERS.EMAIL, email)
                 .set(USERS.DISPLAY_NAME, defaultName)
+                .set(USERS.EMAIL_VERIFIED, principal.emailVerified)
                 .onConflict(USERS.FIREBASE_UID)
                 .doUpdate()
                 .set(USERS.EMAIL, DSL.coalesce(DSL.`val`(email), USERS.EMAIL))
+                .set(USERS.EMAIL_VERIFIED, principal.emailVerified)
                 .returning()
                 .fetchSingle()
                 .toUser()
         } catch (e: DataAccessException) {
             if (e.sqlStateOrNull() == SqlState.UNIQUE_VIOLATION) {
+                linkDevAccount(principal, email)?.let { return it }
                 throw conflict("email_in_use", "Bu e-posta başka bir hesapta kullanılıyor")
             }
             throw e
         }
+    }
+
+    private fun linkDevAccount(principal: Principal, email: String?): User? {
+        if (!linkDevAccounts || email == null || principal.uid.startsWith(DEV_UID_PREFIX)) return null
+        return dsl.update(USERS)
+            .set(USERS.FIREBASE_UID, principal.uid)
+            .set(USERS.EMAIL_VERIFIED, principal.emailVerified)
+            .where(DSL.lower(USERS.EMAIL).eq(email))
+            .and(USERS.FIREBASE_UID.startsWith(DEV_UID_PREFIX))
+            .returning()
+            .fetchOne()
+            ?.toUser()
+    }
+
+    companion object {
+        private const val DEV_UID_PREFIX = "dev-"
     }
 
     fun get(id: UUID): UsersRecord? = dsl.selectFrom(USERS).where(USERS.ID.eq(id)).fetchOne()
@@ -205,6 +231,23 @@ fun UsersRecord.toUser() = User(
     phone = phone,
     privacyAcceptedVersion = privacyAcceptedVersion,
     healthDataConsent = healthConsentAt != null,
+    emailVerified = emailVerified,
 )
 
 fun UsersRecord.toContactProfile() = ContactProfile(id, displayName, email, birthDate, gender, phone)
+
+/** Ad ve soyad girilmiş mi (en az iki kelime). */
+fun hasFullName(name: String): Boolean = name.trim().split(Regex("\\s+")).count { it.isNotBlank() } >= 2
+
+/**
+ * Başkalarına ulaşan işlemler (davet kodu, e-postayla davet) için: e-posta doğrulanmış ve ad soyad girilmiş olmalı.
+ * Başkası adına hesap açıp öğrencileri kandırmayı zorlaştırır.
+ */
+fun requireCanInvite(me: User) {
+    if (!me.emailVerified) {
+        throw ApiException(403, "email_not_verified", "Davet göndermek için önce e-posta adresinizi doğrulayın")
+    }
+    if (!hasFullName(me.displayName)) {
+        throw ApiException(403, "name_incomplete", "Davet göndermek için Profil'den adınızı ve soyadınızı girin")
+    }
+}

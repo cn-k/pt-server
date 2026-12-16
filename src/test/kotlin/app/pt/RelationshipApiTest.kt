@@ -1,6 +1,14 @@
 package app.pt
 
+import app.pt.db.generated.Tables.RELATIONSHIPS
+import app.pt.db.generated.Tables.USERS
+import app.pt.api.ApiException
 import app.pt.relationships.EMAIL_REQUEST_MESSAGE
+import app.pt.users.User
+import app.pt.users.hasFullName
+import app.pt.users.requireCanInvite
+import java.util.UUID
+import kotlin.test.assertFailsWith
 import app.pt.relationships.MAX_EMAIL_REQUESTS_PER_DAY
 
 import org.junit.jupiter.api.AfterAll
@@ -61,7 +69,7 @@ class RelationshipApiTest {
 
     @Test
     fun `davet koduyla ogrenci eklenir ve kod tekrar kullanilamaz`() {
-        val invite = t.post("/api/invites", "hoca1@ornek.com")
+        val invite = t.createInvite("hoca1@ornek.com")
         assertEquals(201, invite.status)
         val code = invite.body["code"].asText()
         assertEquals(6, code.length)
@@ -84,12 +92,12 @@ class RelationshipApiTest {
 
     @Test
     fun `hoca kendi davet kodunu kullanamaz`() {
-        val code = t.post("/api/invites", "hoca2@ornek.com").body["code"].asText()
+        val code = t.createInvite("hoca2@ornek.com").body["code"].asText()
         assertEquals(400, t.post("/api/invites/accept", "hoca2@ornek.com", mapOf("code" to code)).status)
     }
 
     private fun emailRequest(from: String, to: String, counterpartRole: String = "student") =
-        t.post("/api/relationships", from, mapOf("email" to to, "counterpartRole" to counterpartRole))
+        t.readyToInvite(from).let { _ -> t.post("/api/relationships", from, mapOf("email" to to, "counterpartRole" to counterpartRole)) }
 
     @Test
     fun `e-posta ile istek, ayari acik kisiye iletilir ve kabul edilir`() {
@@ -125,6 +133,41 @@ class RelationshipApiTest {
         // Bağlantı bitince e-posta gösterilmez.
         t.post("/api/relationships/$id/end", "hoca3@ornek.com")
         assertTrue(t.get("/api/relationships", "hoca3@ornek.com").body[0]["student"]["email"].isNull)
+    }
+
+    @Test
+    fun `e-postasi dogrulanmamis kisiye e-postayla istek gitmez`() {
+        t.patch("/api/me", "dogrulanmamis@ornek.com", mapOf("acceptsEmailRequests" to true))
+        assertEquals(true, t.get("/api/me", "dogrulanmamis@ornek.com").body["emailVerified"].asBoolean())
+        t.database.dsl.update(USERS).set(USERS.EMAIL_VERIFIED, false).where(USERS.EMAIL.eq("dogrulanmamis@ornek.com")).execute()
+
+        // Yanıt aynıdır, ama istek oluşmaz: adresi sahiplenmemiş biri o adrese gelen davetleri alamaz.
+        val req = emailRequest("hoca-dogrulama@ornek.com", "dogrulanmamis@ornek.com")
+        assertEquals(202, req.status)
+        assertEquals(EMAIL_REQUEST_MESSAGE, req.body["message"].asText())
+        val count = t.database.dsl.fetchCount(
+            RELATIONSHIPS.join(USERS).on(USERS.ID.eq(RELATIONSHIPS.STUDENT_ID)),
+            USERS.EMAIL.eq("dogrulanmamis@ornek.com"),
+        )
+        assertEquals(0, count)
+    }
+
+    @Test
+    fun `davet icin e-posta dogrulanmis ve ad soyad girilmis olmali`() {
+        // Tek kelimelik ad (kayıtta varsayılan e-posta öneki) yetmez.
+        val noName = t.post("/api/invites", "adsiz-hoca@ornek.com")
+        assertEquals(403, noName.status)
+        assertEquals("name_incomplete", noName.body["error"]["code"].asText())
+        val noNameEmail = t.post("/api/relationships", "adsiz-hoca@ornek.com", mapOf("email" to "biri@ornek.com"))
+        assertEquals("name_incomplete", noNameEmail.body["error"]["code"].asText())
+        t.patch("/api/me", "adsiz-hoca@ornek.com", mapOf("displayName" to "Ayşe Yılmaz"))
+        assertEquals(201, t.post("/api/invites", "adsiz-hoca@ornek.com").status)
+
+        // Doğrulanmamış e-posta (dev modunda token hep doğrulanmış sayıldığı için kural doğrudan denenir).
+        val unverified = User(UUID.randomUUID(), "x@ornek.com", "Ayşe Yılmaz", isTrainer = true, acceptsEmailRequests = false)
+        assertEquals("email_not_verified", assertFailsWith<ApiException> { requireCanInvite(unverified) }.code)
+        requireCanInvite(unverified.copy(emailVerified = true))
+        assertTrue(hasFullName("Mert K.") && !hasFullName("  mert  "))
     }
 
     @Test
@@ -191,7 +234,7 @@ class RelationshipApiTest {
         assertEquals("invalid_gender", t.patch("/api/me", "profil-ogrenci@ornek.com", mapOf("gender" to "x")).body["error"]["code"].asText())
         assertEquals("invalid_phone", t.patch("/api/me", "profil-ogrenci@ornek.com", mapOf("phone" to "abc")).body["error"]["code"].asText())
 
-        val code = t.post("/api/invites", "profil-hoca@ornek.com").body["code"].asText()
+        val code = t.createInvite("profil-hoca@ornek.com").body["code"].asText()
         val relId = t.post("/api/invites/accept", "profil-ogrenci@ornek.com", mapOf("code" to code)).body["id"].asText()
         val profile = t.get("/api/relationships/$relId/profile", "profil-hoca@ornek.com").body
         assertEquals("profil-ogrenci@ornek.com", profile["email"].asText())

@@ -44,7 +44,7 @@ class CreditApiTest {
         counter++
         val trainer = "kredi-hoca$counter@ornek.com"
         val student = "kredi-ogrenci$counter@ornek.com"
-        val code = t.post("/api/invites", trainer).body["code"].asText()
+        val code = t.createInvite(trainer).body["code"].asText()
         val rel = t.post("/api/invites/accept", student, mapOf("code" to code))
         assertEquals(200, rel.status)
         return Pair3(trainer, student, rel.body["id"].asText())
@@ -323,7 +323,7 @@ class CreditApiTest {
         assertEquals(8, credits(p)["remaining"].asInt())
 
         // Davet koduyla geri dönüş: yeni kayıt oluşmaz, eski kayıt aktif olur.
-        val code = t.post("/api/invites", p.trainer).body["code"].asText()
+        val code = t.createInvite(p.trainer).body["code"].asText()
         val back = t.post("/api/invites/accept", p.student, mapOf("code" to code))
         assertEquals(200, back.status, back.body.toString())
         assertEquals(p.relId, back.body["id"].asText())
@@ -336,6 +336,7 @@ class CreditApiTest {
         // E-postayla istekle geri dönüş: kabul edilince yine eski kayıt açılır, bekleyen kayıt silinir.
         assertEquals(200, t.post("/api/relationships/${p.relId}/end", p.student).status)
         t.patch("/api/me", p.student, mapOf("acceptsEmailRequests" to true))
+        t.readyToInvite(p.trainer)
         assertEquals(202, t.post("/api/relationships", p.trainer, mapOf("email" to p.student, "counterpartRole" to "student")).status)
         val pending = t.get("/api/relationships", p.student).body.single { it["status"].asText() == "pending" }
         val accepted = t.post("/api/relationships/${pending["id"].asText()}/respond", p.student, mapOf("accept" to true))

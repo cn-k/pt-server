@@ -39,7 +39,7 @@ class SessionApiTest {
         counter++
         val trainer = "hoca$counter@ornek.com"
         val student = "ogrenci$counter@ornek.com"
-        val code = t.post("/api/invites", trainer).body["code"].asText()
+        val code = t.createInvite(trainer).body["code"].asText()
         val rel = t.post("/api/invites/accept", student, mapOf("code" to code))
         assertEquals(200, rel.status)
         return Triple(trainer, student, rel.body["id"].asText())
@@ -93,7 +93,7 @@ class SessionApiTest {
 
         val studentCal = t.get("/api/sessions?${range(start, 1)}", student).body
         assertEquals(listOf("scheduled"), statuses(studentCal))
-        assertEquals(trainer.substringBefore('@'), studentCal[0]["trainer"]["displayName"].asText())
+        assertEquals("Hoca ${trainer.substringBefore('@')}", studentCal[0]["trainer"]["displayName"].asText())
         // Saat Türkiye saatiyle döner.
         assertEquals("+03:00", OffsetDateTime.parse(studentCal[0]["startsAt"].asText()).offset.id)
     }
@@ -135,7 +135,7 @@ class SessionApiTest {
     fun `hoca ayni saatte iki derse giremez`() {
         val (trainer, _, relA) = pair()
         // Aynı hocanın ikinci öğrencisi.
-        val code = t.post("/api/invites", trainer).body["code"].asText()
+        val code = t.createInvite(trainer).body["code"].asText()
         val relB = t.post("/api/invites/accept", "ikinci-ogrenci@ornek.com", mapOf("code" to code)).body["id"].asText()
 
         val start = nextMondayAt(11)
@@ -151,7 +151,7 @@ class SessionApiTest {
     @Test
     fun `ogrenci iki farkli hocayla ayni saatte derse giremez`() {
         val (_, student, relA) = pair()
-        val code = t.post("/api/invites", "diger-hoca@ornek.com").body["code"].asText()
+        val code = t.createInvite("diger-hoca@ornek.com").body["code"].asText()
         val relB = t.post("/api/invites/accept", student, mapOf("code" to code)).body["id"].asText()
 
         val start = nextMondayAt(14)
@@ -263,7 +263,7 @@ class SessionApiTest {
 
         val studentCal = t.get("/api/sessions?${range(past, 30)}", student).body
         assertEquals(listOf("completed", "cancelled"), statuses(studentCal))
-        assertEquals(trainer.substringBefore('@'), studentCal[0]["trainer"]["displayName"].asText())
+        assertEquals("Hoca ${trainer.substringBefore('@')}", studentCal[0]["trainer"]["displayName"].asText())
         assertEquals(2, t.get("/api/sessions?${range(past, 30)}", trainer).body.size())
 
         // Bitmiş bağlantı üzerinden yeni ders istenemez.

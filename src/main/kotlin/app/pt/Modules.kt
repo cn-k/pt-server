@@ -36,7 +36,7 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
             )
         }
     }
-    single { UserService(get()) }
+    single { UserService(get(), linkDevAccounts = config.authMode == AuthMode.FIREBASE && !config.isProduction) }
     single { CreditService(get(), get()) }
     single { RelationshipService(get(), get(), get()) }
     single { InviteService(get(), get(), config.inviteLinkBase) }

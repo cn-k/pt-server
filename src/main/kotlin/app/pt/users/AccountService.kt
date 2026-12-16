@@ -33,6 +33,7 @@ class AccountService(private val dsl: DSLContext, private val relationships: Rel
             tx.update(USERS)
                 .set(USERS.FIREBASE_UID, "deleted-${me.id}")
                 .set(USERS.EMAIL, null as String?)
+                .set(USERS.EMAIL_VERIFIED, false)
                 .set(USERS.PHONE, null as String?)
                 .set(USERS.BIRTH_DATE, null as LocalDate?)
                 .set(USERS.GENDER, null as String?)
