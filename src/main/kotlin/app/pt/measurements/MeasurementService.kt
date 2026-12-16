@@ -5,6 +5,7 @@ import app.pt.api.conflict
 import app.pt.api.forbidden
 import app.pt.api.notFound
 import app.pt.db.generated.Tables.BODY_MEASUREMENTS
+import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.BodyMeasurementsRecord
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RelationshipStatus
@@ -66,6 +67,19 @@ class MeasurementService(
 
     fun create(me: User, relationshipId: UUID, body: CreateMeasurementRequest): MeasurementView {
         val studentId = studentFor(me, relationshipId)
+        val consented = dsl.fetchExists(
+            dsl.selectFrom(USERS).where(USERS.ID.eq(studentId)).and(USERS.HEALTH_CONSENT_AT.isNotNull),
+        )
+        if (!consented) {
+            throw conflict(
+                "health_consent_required",
+                if (me.id == studentId) {
+                    "Ölçüm kaydetmek için Profil'den ölçüm verilerin için açık rıza vermelisin."
+                } else {
+                    "Öğrenci ölçüm verileri için açık rıza vermedi. Öğrencinden Profil'inden onay vermesini iste."
+                },
+            )
+        }
         val today = LocalDate.now(clock.withZone(SessionRules.ZONE))
         val measuredOn = body.measuredOn ?: today
         if (measuredOn.isAfter(today)) throw badRequest("invalid_date", "Ölçüm tarihi gelecekte olamaz")

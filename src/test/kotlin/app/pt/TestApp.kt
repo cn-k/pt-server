@@ -7,15 +7,23 @@ import app.pt.measurements.MeasurementService
 import app.pt.programs.ProgressService
 import app.pt.config.AuthMode
 import app.pt.config.DatabaseUrl
+import app.pt.config.DbConfig
 import app.pt.db.Database
 import app.pt.programs.ProgramService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
+import app.pt.notifications.NotificationService
+import app.pt.notifications.PushMessage
+import app.pt.notifications.PushResult
+import app.pt.notifications.PushSender
+import app.pt.sessions.AvailabilityService
 import app.pt.sessions.SessionService
+import app.pt.users.AccountService
 import app.pt.users.UserService
 import com.fasterxml.jackson.databind.JsonNode
 import io.javalin.Javalin
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -35,23 +43,40 @@ class MutableClock(var now: Instant = Instant.now()) : Clock() {
 data class Response(val status: Int, val body: JsonNode)
 
 /**
- * Test sunucusu: TEST_DATABASE_URL'deki veritabanını her test sınıfında SİLİP baştan kurar.
- * Bu yüzden TEST_DATABASE_URL asla geliştirme veya canlı veritabanını göstermemeli.
+ * Testlerin veritabanı. TEST_DATABASE_URL verilmezse Testcontainers ile geçici bir PostgreSQL 17 açılır
+ * (Docker gerekir); bütün test sınıfları bu tek konteyneri paylaşır, JVM kapanınca silinir.
+ */
+object TestDatabase {
+    val config: DbConfig by lazy {
+        val env = AppConfig.loadEnv()
+        val url = env["TEST_DATABASE_URL"]
+        if (url != null) {
+            DatabaseUrl.parse(url, env["TEST_DATABASE_USERNAME"], env["TEST_DATABASE_PASSWORD"])
+        } else {
+            val container = PostgreSQLContainer("postgres:17-alpine")
+            container.start()
+            DbConfig(container.jdbcUrl, container.username, container.password)
+        }
+    }
+}
+
+/**
+ * Test sunucusu: test veritabanını her test sınıfında SİLİP baştan kurar.
+ * Bu yüzden TEST_DATABASE_URL (verilirse) asla geliştirme veya canlı veritabanını göstermemeli.
  */
 class TestApp : AutoCloseable {
     val clock = MutableClock()
     val database: Database
     val sessions: SessionService
+    val push = FakePushSender()
+    val notifications: NotificationService
     private val app: Javalin
     private val http = HttpClient.newHttpClient()
     private val mapper = objectMapper()
     private val baseUrl: String
 
     init {
-        val env = AppConfig.loadEnv()
-        val url = env["TEST_DATABASE_URL"]
-            ?: error("TEST_DATABASE_URL tanımlı değil. Testler için ayrı bir PostgreSQL adresi verin (README'ye bakın).")
-        database = Database(DatabaseUrl.parse(url, env["TEST_DATABASE_USERNAME"], env["TEST_DATABASE_PASSWORD"]), maxPoolSize = 4)
+        database = Database(TestDatabase.config, maxPoolSize = 4)
         database.migrate(cleanFirst = true)
 
         val users = UserService(database.dsl)
@@ -59,11 +84,15 @@ class TestApp : AutoCloseable {
         val relationships = RelationshipService(database.dsl, users, credits)
         val invites = InviteService(database.dsl, relationships, "ptapp://invite")
         sessions = SessionService(database.dsl, relationships, credits, clock)
+        notifications = NotificationService(database.dsl, push, clock)
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
             ProgramService(database.dsl), WorkoutService(database.dsl), credits,
             MeasurementService(database.dsl, relationships, clock),
             ProgressService(database.dsl, relationships),
+            AvailabilityService(database.dsl, relationships),
+            AccountService(database.dsl, relationships),
+            notifications,
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"
     }
@@ -72,7 +101,7 @@ class TestApp : AutoCloseable {
     fun post(path: String, email: String?, body: Any? = emptyMap<String, Any>()) = send("POST", path, email, body)
     fun patch(path: String, email: String?, body: Any?) = send("PATCH", path, email, body)
     fun put(path: String, email: String?, body: Any? = emptyMap<String, Any>()) = send("PUT", path, email, body)
-    fun delete(path: String, email: String?) = send("DELETE", path, email, null)
+    fun delete(path: String, email: String?, body: Any? = null) = send("DELETE", path, email, body)
 
     private fun send(method: String, path: String, email: String?, body: Any?): Response {
         val builder = HttpRequest.newBuilder(URI("$baseUrl$path"))
@@ -88,5 +117,16 @@ class TestApp : AutoCloseable {
     override fun close() {
         app.stop()
         database.close()
+    }
+}
+
+/** Bildirimleri göndermek yerine kaydeder; `deadTokens` içindeki adresler "cihaz kayıtlı değil" döner. */
+class FakePushSender : PushSender {
+    val sent = mutableListOf<PushMessage>()
+    val deadTokens = mutableSetOf<String>()
+
+    override fun send(messages: List<PushMessage>): List<PushResult> {
+        sent += messages
+        return messages.map { PushResult(it.token, it.token !in deadTokens, it.token in deadTokens) }
     }
 }

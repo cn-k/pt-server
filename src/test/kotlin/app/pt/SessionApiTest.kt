@@ -280,4 +280,54 @@ class SessionApiTest {
         assertEquals(404, t.get("/api/sessions/$id", "yabanci@ornek.com").status)
         assertEquals(404, t.post("/api/sessions/$id/respond", "yabanci@ornek.com", mapOf("accept" to true)).status)
     }
+
+    @Test
+    fun `ogrenci sadece hocanin calisma saatlerinde ders isteyebilir, hoca her saate koyabilir`() {
+        val (trainer, student, relId) = pair()
+        // Saat girilmemişken her saat açık.
+        assertEquals(0, t.get("/api/me/availability", trainer).body["slots"].size())
+        assertEquals(201, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(7))).status)
+
+        // Geçersiz aralıklar reddedilir.
+        val bad = listOf(
+            mapOf("weekday" to 8, "start" to "09:00", "end" to "18:00"),
+            mapOf("weekday" to 1, "start" to "18:00", "end" to "09:00"),
+            mapOf("weekday" to 1, "start" to "09:15", "end" to "18:00"),
+            mapOf("weekday" to 1, "start" to "9", "end" to "18:00"),
+        )
+        bad.forEach { assertEquals(400, t.put("/api/me/availability", trainer, mapOf("slots" to listOf(it))).status, it.toString()) }
+        val overlap = listOf(
+            mapOf("weekday" to 1, "start" to "09:00", "end" to "13:00"),
+            mapOf("weekday" to 1, "start" to "12:00", "end" to "18:00"),
+        )
+        assertEquals("overlapping_slots", t.put("/api/me/availability", trainer, mapOf("slots" to overlap)).body["error"]["code"].asText())
+
+        // Pazartesi 09:00-12:00 ve 14:00-18:00.
+        val slots = listOf(
+            mapOf("weekday" to 1, "start" to "14:00", "end" to "18:00"),
+            mapOf("weekday" to 1, "start" to "09:00", "end" to "12:00"),
+        )
+        val saved = t.put("/api/me/availability", trainer, mapOf("slots" to slots))
+        assertEquals(200, saved.status, saved.body.toString())
+        assertEquals(listOf("09:00", "14:00"), saved.body["slots"].map { it["start"].asText() })
+        assertEquals(2, t.get("/api/relationships/$relId/availability", student).body["slots"].size())
+
+        // Aralığa tamamen sığan istek kabul, taşan veya dışındaki istek reddedilir.
+        assertEquals(201, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(9))).status)
+        assertEquals(201, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(17))).status)
+        val spill = t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(11, 30)))
+        assertEquals("outside_working_hours", spill.body["error"]["code"].asText())
+        assertTrue(spill.body["error"]["message"].asText().contains("09:00–12:00"))
+        assertEquals(400, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(12, 30))).status)
+        val tuesday = t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(10).plusDays(1)))
+        assertTrue(tuesday.body["error"]["message"].asText().contains("Salı"))
+
+        // Hoca kendisi saat dışına da ders koyabilir; tekrar eden istekte de kural geçerli.
+        assertEquals(201, t.post("/api/sessions", trainer, sessionBody(relId, nextMondayAt(20))).status)
+        assertEquals(400, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(19), mapOf("repeatWeekly" to true))).status)
+
+        // Boş liste sınırı kaldırır.
+        assertEquals(0, t.put("/api/me/availability", trainer, mapOf("slots" to emptyList<Any>())).body["slots"].size())
+        assertEquals(201, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(13))).status)
+    }
 }

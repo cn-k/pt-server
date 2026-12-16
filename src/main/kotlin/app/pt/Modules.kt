@@ -8,12 +8,17 @@ import app.pt.config.AuthMode
 import app.pt.credits.CreditService
 import app.pt.db.Database
 import app.pt.measurements.MeasurementService
+import app.pt.notifications.ExpoPushSender
+import app.pt.notifications.NotificationService
+import app.pt.notifications.PushSender
 import app.pt.programs.ProgramService
 import app.pt.programs.ProgressService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
+import app.pt.sessions.AvailabilityService
 import app.pt.sessions.SessionService
+import app.pt.users.AccountService
 import app.pt.users.UserService
 import org.koin.dsl.module
 import java.time.Clock
@@ -40,6 +45,10 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { WorkoutService(get()) }
     single { MeasurementService(get(), get(), get()) }
     single { ProgressService(get(), get()) }
-    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { Jobs(get()) }
+    single { AvailabilityService(get(), get()) }
+    single { AccountService(get(), get()) }
+    single<PushSender> { ExpoPushSender(config.expoAccessToken) }
+    single { NotificationService(get(), get(), get()) }
+    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { Jobs(get(), get()) }
 }

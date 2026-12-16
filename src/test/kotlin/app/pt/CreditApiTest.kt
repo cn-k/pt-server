@@ -13,6 +13,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.temporal.TemporalAdjusters
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -311,4 +312,74 @@ class CreditApiTest {
     }
 
     private fun enc(t: java.time.OffsetDateTime) = java.net.URLEncoder.encode(t.toString(), Charsets.UTF_8)
+
+    @Test
+    fun `ayni hocaya geri donen ogrencinin eski kaydi haklariyla yeniden acilir`() {
+        val p = pair()
+        addPackage(p, 8)
+        scheduled(p, nextMondayAt(9))
+        assertEquals(200, t.post("/api/relationships/${p.relId}/end", p.trainer).status)
+        // Bitince gelecekteki ders iptal edilir ve hakkı iade edilir: 8 hak kalır.
+        assertEquals(8, credits(p)["remaining"].asInt())
+
+        // Davet koduyla geri dönüş: yeni kayıt oluşmaz, eski kayıt aktif olur.
+        val code = t.post("/api/invites", p.trainer).body["code"].asText()
+        val back = t.post("/api/invites/accept", p.student, mapOf("code" to code))
+        assertEquals(200, back.status, back.body.toString())
+        assertEquals(p.relId, back.body["id"].asText())
+        assertEquals("active", back.body["status"].asText())
+        val list = t.get("/api/relationships", p.trainer).body.filter { it["student"]["email"]?.asText() == p.student || it["id"].asText() == p.relId }
+        assertEquals(1, list.size)
+        assertEquals(8, list[0]["creditsRemaining"].asInt())
+        assertEquals(true, list[0]["endedAt"] == null || list[0]["endedAt"].isNull)
+
+        // E-postayla istekle geri dönüş: kabul edilince yine eski kayıt açılır, bekleyen kayıt silinir.
+        assertEquals(200, t.post("/api/relationships/${p.relId}/end", p.student).status)
+        t.patch("/api/me", p.student, mapOf("acceptsEmailRequests" to true))
+        assertEquals(202, t.post("/api/relationships", p.trainer, mapOf("email" to p.student, "counterpartRole" to "student")).status)
+        val pending = t.get("/api/relationships", p.student).body.single { it["status"].asText() == "pending" }
+        val accepted = t.post("/api/relationships/${pending["id"].asText()}/respond", p.student, mapOf("accept" to true))
+        assertEquals(200, accepted.status, accepted.body.toString())
+        assertEquals(p.relId, accepted.body["id"].asText())
+        assertEquals(1, t.get("/api/relationships", p.student).body.size())
+        assertEquals(8, credits(p, p.student)["remaining"].asInt())
+    }
+
+    @Test
+    fun `hesap silinince kisisel bilgiler ve olcumler silinir, ad ve gecmis hocada kalir`() {
+        val p = pair()
+        t.patch("/api/me", p.student, mapOf("displayName" to "Ayşe Yılmaz", "phone" to "+90 532 123 45 67", "gender" to "female", "healthDataConsent" to true))
+        addPackage(p, 8)
+        val sessionId = scheduled(p, nextMondayAt(10))[0]["id"].asText()
+        assertEquals(201, t.post("/api/relationships/${p.relId}/measurements", p.student, mapOf("weightKg" to 60)).status)
+        val oldId = t.get("/api/me", p.student).body["id"].asText()
+
+        assertEquals(204, t.delete("/api/me", p.student).status)
+
+        // Hoca: bağlantı biter, ad "(hesap silindi)" ekiyle kalır, iletişim bilgisi görünmez; gelecek ders iptal, hak iade.
+        val rel = t.get("/api/relationships", p.trainer).body.single { it["id"].asText() == p.relId }
+        assertEquals("ended", rel["status"].asText())
+        assertEquals("Ayşe Yılmaz (hesap silindi)", rel["student"]["displayName"].asText())
+        assertTrue(rel["student"]["email"] == null || rel["student"]["email"].isNull)
+        assertEquals("cancelled", session(sessionId, p.trainer)["status"].asText())
+        assertEquals(8, credits(p)["remaining"].asInt())
+        val row = t.database.dsl.selectFrom(app.pt.db.generated.Tables.USERS)
+            .where(app.pt.db.generated.Tables.USERS.ID.eq(UUID.fromString(oldId))).fetchSingle()
+        assertEquals(null, row.email)
+        assertEquals(null, row.phone)
+        assertEquals(null, row.gender)
+        assertTrue(row.deletedAt != null)
+        assertEquals(
+            0,
+            t.database.dsl.fetchCount(
+                app.pt.db.generated.Tables.BODY_MEASUREMENTS,
+                app.pt.db.generated.Tables.BODY_MEASUREMENTS.USER_ID.eq(UUID.fromString(oldId)),
+            ),
+        )
+
+        // Aynı e-postayla giren kişi boş, yeni bir hesapla başlar.
+        val fresh = t.get("/api/me", p.student).body
+        assertTrue(fresh["id"].asText() != oldId)
+        assertEquals(0, t.get("/api/relationships", p.student).body.size())
+    }
 }

@@ -4,13 +4,17 @@ import app.pt.api.SqlState
 import app.pt.api.badRequest
 import app.pt.api.conflict
 import app.pt.api.sqlStateOrNull
+import app.pt.api.tooManyRequests
 import app.pt.auth.Principal
+import app.pt.db.generated.Tables.BODY_MEASUREMENTS
+import app.pt.db.generated.Tables.FEEDBACK
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.UsersRecord
 import org.jooq.DSLContext
 import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.util.UUID
 
 /**
@@ -27,6 +31,10 @@ data class User(
     /** "female", "male", "other" veya null. */
     val gender: String? = null,
     val phone: String? = null,
+    /** Onaylanan gizlilik politikası sürümü; mobil güncel sürümle karşılaştırıp gerekirse yeniden onay ister. */
+    val privacyAcceptedVersion: String? = null,
+    /** Vücut ölçümleri (sağlık verisi) için açık rıza verildi mi? */
+    val healthDataConsent: Boolean = false,
 )
 
 /** Karşı tarafın profili; sadece aktif bağlantıda gösterilir. */
@@ -50,7 +58,13 @@ data class UpdateMeRequest(
     val birthDate: String? = null,
     val gender: String? = null,
     val phone: String? = null,
+    /** true: ölçümler için açık rıza; false: rızayı geri alır ve kişinin ölçümleri silinir. */
+    val healthDataConsent: Boolean? = null,
 )
+
+data class PrivacyConsentRequest(val version: String?)
+
+data class FeedbackRequest(val message: String?, val appVersion: String? = null, val platform: String? = null)
 
 val GENDERS = setOf("female", "male", "other")
 private val PHONE_PATTERN = Regex("^\\+?[0-9 ()-]{7,20}$")
@@ -94,7 +108,7 @@ class UserService(private val dsl: DSLContext) {
     /** Sadece gönderilen alanlar değişir; en az biri gönderilmelidir. */
     fun updateMe(user: User, request: UpdateMeRequest): User {
         val r = request
-        if (listOf(r.displayName, r.isTrainer, r.acceptsEmailRequests, r.birthDate, r.gender, r.phone).all { it == null }) {
+        if (listOf(r.displayName, r.isTrainer, r.acceptsEmailRequests, r.birthDate, r.gender, r.phone, r.healthDataConsent).all { it == null }) {
             throw badRequest("empty_update", "Değiştirilecek bir alan gönderin")
         }
         val name = r.displayName?.trim()
@@ -123,17 +137,60 @@ class UserService(private val dsl: DSLContext) {
             "" -> null
             else -> if (PHONE_PATTERN.matches(v)) v else throw badRequest("invalid_phone", "Geçerli bir telefon numarası girin")
         }
-        return dsl.update(USERS)
-            .set(USERS.DISPLAY_NAME, name ?: user.displayName)
+        val healthConsentAt = when (r.healthDataConsent) {
+            null -> null
+            true -> dsl.select(USERS.HEALTH_CONSENT_AT).from(USERS).where(USERS.ID.eq(user.id)).fetchOne(USERS.HEALTH_CONSENT_AT)
+                ?: OffsetDateTime.now()
+            false -> null
+        }
+        return dsl.transactionResult { cfg ->
+            val tx = cfg.dsl()
+            if (r.healthDataConsent == false) {
+                // Açık rıza geri alınınca ölçümler işlenmez: hepsi silinir.
+                tx.deleteFrom(BODY_MEASUREMENTS).where(BODY_MEASUREMENTS.USER_ID.eq(user.id)).execute()
+            }
+            val update = tx.update(USERS)
+                .set(USERS.DISPLAY_NAME, name ?: user.displayName)
             .set(USERS.IS_TRAINER, r.isTrainer ?: user.isTrainer)
             .set(USERS.ACCEPTS_EMAIL_REQUESTS, r.acceptsEmailRequests ?: user.acceptsEmailRequests)
             .set(USERS.BIRTH_DATE, birthDate)
             .set(USERS.GENDER, gender)
-            .set(USERS.PHONE, phone)
+                .set(USERS.PHONE, phone)
+            val withConsent = if (r.healthDataConsent != null) update.set(USERS.HEALTH_CONSENT_AT, healthConsentAt) else update
+            withConsent.where(USERS.ID.eq(user.id)).returning().fetchSingle().toUser()
+        }
+    }
+
+    /** Gizlilik politikası ve aydınlatma metninin bu sürümünü onaylar. */
+    fun acceptPrivacy(user: User, body: PrivacyConsentRequest): User {
+        val version = body.version?.trim()?.takeIf { it.isNotEmpty() && it.length <= 40 }
+            ?: throw badRequest("invalid_version", "Metin sürümü gerekli")
+        return dsl.update(USERS)
+            .set(USERS.PRIVACY_ACCEPTED_VERSION, version)
+            .set(USERS.PRIVACY_ACCEPTED_AT, OffsetDateTime.now())
             .where(USERS.ID.eq(user.id))
             .returning()
             .fetchSingle()
             .toUser()
+    }
+
+    /** Uygulama içi geri bildirim; kişi başına günde en fazla 20. */
+    fun submitFeedback(user: User, body: FeedbackRequest) {
+        val message = body.message?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw badRequest("empty_feedback", "Geri bildirim boş olamaz")
+        if (message.length > 2000) throw badRequest("feedback_too_long", "Geri bildirim en fazla 2000 karakter olabilir")
+        val today = dsl.fetchCount(
+            FEEDBACK,
+            FEEDBACK.USER_ID.eq(user.id).and(FEEDBACK.CREATED_AT.gt(OffsetDateTime.now().minusHours(24))),
+        )
+        if (today >= 20) throw tooManyRequests("too_many_feedback", "Bugün çok fazla geri bildirim gönderdiniz. Yarın tekrar deneyin.")
+        dsl.insertInto(FEEDBACK)
+            .set(FEEDBACK.ID, UUID.randomUUID())
+            .set(FEEDBACK.USER_ID, user.id)
+            .set(FEEDBACK.MESSAGE, message)
+            .set(FEEDBACK.APP_VERSION, body.appVersion?.take(40))
+            .set(FEEDBACK.PLATFORM, body.platform?.take(20))
+            .execute()
     }
 }
 
@@ -146,6 +203,8 @@ fun UsersRecord.toUser() = User(
     birthDate = birthDate,
     gender = gender,
     phone = phone,
+    privacyAcceptedVersion = privacyAcceptedVersion,
+    healthDataConsent = healthConsentAt != null,
 )
 
 fun UsersRecord.toContactProfile() = ContactProfile(id, displayName, email, birthDate, gender, phone)

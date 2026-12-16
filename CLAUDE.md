@@ -34,6 +34,12 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
   İptal/gelmemede hocanın kuralına göre iade veya yanar (burned). Paket eklendiği günden itibaren dersleri karşılar
   (geçmiş derslere düşülmez). Birden fazla pakette önce son kullanma tarihi en yakın olan. Hak devri yok, kapatma var. Fiyat sadece kayıt.
 - Program: hoca şablon yazar (günler, egzersizler, hedef set/tekrar/kg/süre). Program günü derse KOPYALANIR (şablon sonradan değişse ders değişmez).
+- Çalışma saatleri (`trainer_availability`, `sessions/AvailabilityService`; `GET/PUT /api/me/availability`, `GET /api/relationships/{id}/availability`): saat girilmemişse her saat açık; girilmişse öğrencinin ders isteği bir aralığa tamamen sığmalı (400 `outside_working_hours`). Hoca kendisi her saate ders koyabilir. Mobilde gün başına tek aralık.
+- Geri dönen öğrenci: aynı hoca-öğrenci çiftinin biten (`ended`) bağlantısı varsa davet kodu veya e-posta isteğinin kabulü yeni kayıt açmaz, eskisini yeniden aktif eder (kalan haklar, dersler, ölçümler, atanmış program geri gelir; e-posta isteğinin bekleyen kaydı silinir).
+- Hesap silme (`DELETE /api/me`, `users/AccountService`, V10 `users.deleted_at`): kayıt silinmez, anonimleştirilir. Ad soyad "(hesap silindi)" ekiyle kalır (hocanın geçmiş dersleri/paketleri/geliri bozulmasın); e-posta, telefon, doğum tarihi, cinsiyet, ölçümler, çalışma saatleri ve kullanılmamış davetler silinir; aktif bağlantılar biter, bekleyenler silinir; `firebase_uid` değiştirilir, Firebase hesabı silinir. Aynı e-postayla giren kişi yeni, boş hesapla başlar. KVKK açısından hukukçuya teyit ettirilecek.
+- Gizlilik onayı (V11): `POST /api/me/privacy-consent { version }` metin sürümünü ve tarihini kaydeder (mobil `PRIVACY_VERSION` ile karşılaştırır). Ölçümler için açık rıza `PATCH /api/me { healthDataConsent }`; rıza yoksa ölçüm kaydedilemez (409 `health_consent_required`), geri alınınca ölçümler silinir. Metin taslak, hukukçu onayı bekliyor.
+- Geri bildirim (V11 `feedback`): `POST /api/feedback { message, appVersion, platform }`, kişi başına günde 20; şimdilik veritabanından okunur. Hesap silinince `user_id` boşaltılır.
+- Push bildirimleri (V12, `notifications/`): cihaz adresi `PUT/DELETE /api/me/push-token { token, platform }` (Expo token; aynı cihaz başka hesaba geçince adres de geçer). Olaylar bildirimi işlem içinde `notification_outbox`'a yazar (`NotificationService.enqueue`): yeni ders isteği (karşı tarafa), kabul/ret (isteyene), iptal (karşı tarafa, nedeniyle), kabulden sonra kalan hak hocanın eşiğine düşünce ya da bitince (öğrenci ve hoca), ders hatırlatması (iki tarafa, `sessions.reminder_sent_at` ile bir kez). Hocanın ayarı (V13, `trainer_settings`, `GET/PUT /api/me/notification-settings`): hatırlatma `evening` (önceki akşam, varsayılan 22:00) / `hours` (N saat önce) / `off`; paket eşiği varsayılan 1 (0 = bitince). `Jobs` 30 sn'de bir hatırlatmaları yazar ve kuyruğu Expo'ya gönderir (`ExpoPushSender`, isteğe bağlı `EXPO_ACCESS_TOKEN`); `DeviceNotRegistered` adresi silinir, ulaşılamazsa 5 kez denenir. Testlerde `FakePushSender`.
 - Hoca aktif bağlantıdaki öğrenciye bir program atayabilir (`relationships.assigned_program_id`, bağlantı başına en fazla bir; arşivlenen program atanmış görünmez). Derse antrenman eklerken önce atanmış program gösterilir, istenirse başka program seçilir.
 - Program paylaşımı (`relationships.program_shared`, V9, varsayılan kapalı, sadece hoca değiştirir: `PUT /api/relationships/{id}/program-sharing`). Kapalıyken öğrenci atanmış programın sadece adını ve gün adlarını görür (`assignedProgram.dayNames`); açıkken `GET /api/relationships/{id}/program` ile tamamını, salt okunur. Çalışma bitince öğrenci izin açık olsa bile programı da adını da görmez (program çalınmasın diye). Derse eklenen antrenman öğrenciye her zaman görünür; izin sadece programın tamamı için.
 - Pasif öğrenci = bağlantısı biten (`ended`). Yeniden başlamak için yeni davet; yeni bağlantı yeni bir kayıttır, eski paketlerin kalan hakları ona taşınmaz.
@@ -67,7 +73,7 @@ Kotlin 2.4, JDK 21, Javalin 7, jOOQ 3.21 (DDLDatabase ile Flyway SQL'den kod ür
 
 ```bash
 ./gradlew run          # .env okunur (DATABASE_URL, AUTH_MODE, FIREBASE_CREDENTIALS ...)
-./gradlew test         # TEST_DATABASE_URL gerekir; o veritabanı HER çalıştırmada silinir, asla dev/canlı DB vermeyin
+./gradlew test         # Docker açık olmalı: Testcontainers geçici PostgreSQL 17 açar. TEST_DATABASE_URL verilirse o kullanılır ve HER çalıştırmada silinir, asla dev/canlı DB vermeyin
 ./gradlew installDist  # build/install/pt-server/bin/pt-server
 ```
 
@@ -75,7 +81,7 @@ Gizli bilgiler `.env`'de (git'e girmez) veya Railway değişkenlerinde. Değerle
 
 ## Durum (2026-12-15)
 
-Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), öğrenciye program atama (V6), kişisel bilgiler ve antrenman geçmişi (V7), öğrenci metrikleri ve hoca özeti, bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. 34 test geçiyor; V4-V7 ve tek yönlü bağlantı için eklenen testler yerelde henüz çalıştırılmadı (yerelde test DB'si yok, Docker kapalıydı).
+Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), öğrenciye program atama (V6), kişisel bilgiler ve antrenman geçmişi (V7), öğrenci metrikleri ve hoca özeti, bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. Program paylaşma izni (V9), derse özel egzersiz düzenleme ve programsız antrenman da bitti. Çalışma saatleri, geri dönen öğrenci, hesap silme (V10), gizlilik onayı ve geri bildirim (V11), push bildirimlerinin sunucu tarafı (V12) da bitti. 2026-12-16: 59 test Testcontainers ile yerelde geçiyor. Mobilde bildirim kaydı (expo-notifications) henüz yok.
 Yerelde derlemek için JDK 21 gerekir (`JAVA_HOME=~/.sdkman/candidates/java/21.0.5-tem`); varsayılan Java 11 ile Gradle çalışmaz.
 Kullanıcı yerelde dev modunda telefonda deniyor (backend Mac'te, DB Railway'de `pt_db`; aynı sunucuda başka projenin DB'si de var).
 

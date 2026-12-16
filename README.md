@@ -23,9 +23,9 @@ Gradle ayrıca kurulmaz, depodaki `./gradlew` kendini indirir.
 ## Kurulum
 
 1. `.env.example` dosyasını `.env` adıyla kopyalayın ve değerleri doldurun.
-2. Railway'de iki ayrı PostgreSQL açın: **dev** (`DATABASE_URL`) ve **test** (`TEST_DATABASE_URL`). Bilgisayarınızdan bağlanmak için Railway'in verdiği `DATABASE_PUBLIC_URL` değerini kullanın.
+2. Railway'de geliştirme için bir PostgreSQL açın (`DATABASE_URL`). Bilgisayarınızdan bağlanmak için Railway'in verdiği `DATABASE_PUBLIC_URL` değerini kullanın.
 
-> **Uyarı:** Testler `TEST_DATABASE_URL` veritabanındaki her şeyi silip baştan kurar. Oraya asla geliştirme veya canlı veritabanını yazmayın.
+> **Uyarı:** Testler veritabanındaki her şeyi silip baştan kurar. `TEST_DATABASE_URL` verirseniz oraya asla geliştirme veya canlı veritabanını yazmayın; vermezseniz testler kendi geçici veritabanını açar.
 
 ## Çalıştırma
 
@@ -59,7 +59,7 @@ Firebase konsolunda: Proje ayarları → Hizmet hesapları → "Yeni özel anaht
 ./gradlew test
 ```
 
-Testler gerçek HTTP istekleriyle sunucuyu ve `TEST_DATABASE_URL` veritabanını kullanır.
+Testler gerçek HTTP istekleriyle sunucuyu ve gerçek bir PostgreSQL'i kullanır. `TEST_DATABASE_URL` tanımlı değilse Testcontainers geçici bir PostgreSQL 17 açar ve testler bitince siler; bunun için Docker (ör. Docker Desktop) açık olmalı. İlk çalıştırmada `postgres:17-alpine` imajı indirilir.
 
 ## API özeti
 

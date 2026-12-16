@@ -70,7 +70,12 @@ class InviteService(
                 .fetchOne()
             if (open?.status == RelationshipStatus.ACTIVE) throw conflict("relationship_exists", "Bu hocayla zaten bağlısınız")
 
-            val id = if (open != null) {
+            val previous = if (open == null) relationships.endedFor(tx, invite.trainerId, me.id) else null
+            val id = if (previous != null) {
+                // Aynı hocaya geri dönen öğrenci: eski kayıt yeniden açılır, yeni kayıt oluşmaz.
+                relationships.reactivate(tx, previous)
+                previous.id
+            } else if (open != null) {
                 tx.update(RELATIONSHIPS)
                     .set(RELATIONSHIPS.STATUS, RelationshipStatus.ACTIVE)
                     .set(RELATIONSHIPS.STARTED_AT, OffsetDateTime.now())

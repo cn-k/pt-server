@@ -18,6 +18,7 @@ import app.pt.db.generated.Tables.TRAINER_SETTINGS
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.SessionSeriesRecord
 import app.pt.db.generated.tables.records.SessionsRecord
+import app.pt.notifications.NotificationService
 import app.pt.relationships.RelationshipService
 import app.pt.users.User
 import app.pt.users.UserRef
@@ -209,6 +210,9 @@ class SessionService(
         }
         val location = validateLocation(body.location)
         val localStart = startsAt.atZoneSameInstant(zone)
+        if (me.id == rel.studentId) {
+            AvailabilityService.violation(dsl, rel.trainerId, localStart, duration)?.let { throw badRequest("outside_working_hours", it) }
+        }
 
         val ids = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
@@ -221,7 +225,7 @@ class SessionService(
                 durationMinutes = duration,
                 location = location,
             )
-            if (body.repeatWeekly == true) {
+            val created = if (body.repeatWeekly == true) {
                 val firstDate = localStart.toLocalDate()
                 val until = body.repeatUntil
                 if (until != null && until.isBefore(firstDate)) {
@@ -251,6 +255,13 @@ class SessionService(
             } else {
                 listOf(insertSession(tx, plan, startsAt, SessionStatus.REQUESTED, seriesId = null))
             }
+            val counterpart = if (me.id == rel.trainerId) rel.studentId else rel.trainerId
+            val repeat = if (body.repeatWeekly == true) " · her hafta" else ""
+            NotificationService.enqueue(
+                tx, counterpart, "Yeni ders isteği",
+                "${me.displayName} · ${NotificationService.dayTime(startsAt)}$repeat", sessionId = created.first(),
+            )
+            created
         }
         return byIds(me, ids)
     }
@@ -265,6 +276,8 @@ class SessionService(
         val newStatus = if (accept) SessionStatus.SCHEDULED else SessionStatus.REJECTED
         val participantStatus = if (accept) "confirmed" else "cancelled"
         val now = OffsetDateTime.now(clock)
+        val relIds = relationshipIdsOf(dsl, listOf(session.id)).filterNotNull()
+        val creditsBefore = if (accept) credits.remainingByRelationship(relIds) else emptyMap()
 
         val ids = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
@@ -293,10 +306,18 @@ class SessionService(
                 .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(affected))
                 .execute()
             if (accept) credits.allocate(tx, relationshipIdsOf(tx, affected), me.id)
+            val more = if (affected.size > 1) " (ve sonraki ${affected.size - 1} ders)" else ""
+            NotificationService.enqueue(
+                tx, session.requestedBy,
+                if (accept) "Ders isteğin kabul edildi" else "Ders isteğin reddedildi",
+                "${me.displayName} · ${NotificationService.dayTime(session.startsAt)}$more", sessionId = session.id,
+            )
             affected
         }
+        if (accept) NotificationService.notifyLowCredits(dsl, creditsBefore, credits.remainingByRelationship(relIds))
         return byIds(me, ids)
     }
+
 
     fun cancel(me: User, id: UUID, body: CancelSessionRequest): List<SessionView> {
         val scope = body.scope ?: "this"
@@ -346,6 +367,20 @@ class SessionService(
                 .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(affected))
                 .execute()
             credits.onCancelled(tx, affected, cancelledBy = me.id)
+            val others = if (me.id == session.trainerId) {
+                tx.select(SESSION_PARTICIPANTS.STUDENT_ID).from(SESSION_PARTICIPANTS)
+                    .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id)).fetch(SESSION_PARTICIPANTS.STUDENT_ID)
+            } else {
+                listOf(session.trainerId)
+            }
+            val more = if (affected.size > 1) " (ve sonraki ${affected.size - 1} ders)" else ""
+            val why = reason?.let { " · $it" } ?: ""
+            others.forEach {
+                NotificationService.enqueue(
+                    tx, it, "Ders iptal edildi",
+                    "${me.displayName} · ${NotificationService.dayTime(session.startsAt)}$more$why", sessionId = session.id,
+                )
+            }
             affected
         }
         return byIds(me, ids)

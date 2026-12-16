@@ -189,12 +189,48 @@ class RelationshipService(
         if (rel.status != RelationshipStatus.PENDING) throw conflict("not_pending", "Bu istek artık beklemede değil")
         if (rel.initiatedBy == me.id) throw forbidden("Kendi gönderdiğiniz isteği yanıtlayamazsınız")
 
-        dsl.update(RELATIONSHIPS)
-            .set(RELATIONSHIPS.STATUS, if (accept) RelationshipStatus.ACTIVE else RelationshipStatus.REJECTED)
-            .set(RELATIONSHIPS.STARTED_AT, if (accept) OffsetDateTime.now() else null)
-            .where(RELATIONSHIPS.ID.eq(id))
+        val resultId = dsl.transactionResult { cfg ->
+            val tx = cfg.dsl()
+            // Aynı hocayla daha önce çalışılmışsa eski kayıt yeniden açılır, bekleyen istek kaydı silinir.
+            val previous = if (accept) endedFor(tx, rel.trainerId, rel.studentId) else null
+            if (previous != null) {
+                tx.deleteFrom(RELATIONSHIPS).where(RELATIONSHIPS.ID.eq(id)).execute()
+                reactivate(tx, previous)
+                previous.id
+            } else {
+                tx.update(RELATIONSHIPS)
+                    .set(RELATIONSHIPS.STATUS, if (accept) RelationshipStatus.ACTIVE else RelationshipStatus.REJECTED)
+                    .set(RELATIONSHIPS.STARTED_AT, if (accept) OffsetDateTime.now() else null)
+                    .where(RELATIONSHIPS.ID.eq(id))
+                    .execute()
+                id
+            }
+        }
+        return get(me, resultId)
+    }
+
+    /** Aynı hoca-öğrenci çiftinin en son biten bağlantısı (yeniden açmak için). */
+    fun endedFor(tx: DSLContext, trainerId: UUID, studentId: UUID): RelationshipsRecord? =
+        tx.selectFrom(RELATIONSHIPS)
+            .where(RELATIONSHIPS.TRAINER_ID.eq(trainerId))
+            .and(RELATIONSHIPS.STUDENT_ID.eq(studentId))
+            .and(RELATIONSHIPS.STATUS.eq(RelationshipStatus.ENDED))
+            .orderBy(RELATIONSHIPS.ENDED_AT.desc().nullsLast())
+            .limit(1)
+            .forUpdate()
+            .fetchOne()
+
+    /**
+     * Biten bağlantıyı yeniden aktif eder: kalan haklar, geçmiş dersler, ölçümler, gelişim ve atanmış program
+     * aynen geri gelir. İlk başlangıç tarihi korunur.
+     */
+    fun reactivate(tx: DSLContext, rel: RelationshipsRecord) {
+        tx.update(RELATIONSHIPS)
+            .set(RELATIONSHIPS.STATUS, RelationshipStatus.ACTIVE)
+            .set(RELATIONSHIPS.ENDED_AT, null as OffsetDateTime?)
+            .set(RELATIONSHIPS.STARTED_AT, rel.startedAt ?: OffsetDateTime.now())
+            .where(RELATIONSHIPS.ID.eq(rel.id))
             .execute()
-        return get(me, id)
     }
 
     /**
@@ -204,9 +240,29 @@ class RelationshipService(
     fun end(me: User, id: UUID): RelationshipView {
         val rel = loadForParty(me, id)
         if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Sadece aktif bağlantı sonlandırılabilir")
+        dsl.transaction { cfg -> endInTx(cfg.dsl(), id, me.id) }
+        return get(me, id)
+    }
+
+    /**
+     * Hesap silinirken: kişinin aktif bağlantıları biter (gelecek dersler iptal, haklar iade),
+     * bekleyen istekleri silinir. Geçmiş dersler ve paketler karşı tarafta kalır.
+     */
+    fun endAllForDeletion(tx: DSLContext, userId: UUID) {
+        tx.select(RELATIONSHIPS.ID).from(RELATIONSHIPS)
+            .where(RELATIONSHIPS.TRAINER_ID.eq(userId).or(RELATIONSHIPS.STUDENT_ID.eq(userId)))
+            .and(RELATIONSHIPS.STATUS.eq(RelationshipStatus.ACTIVE))
+            .fetch(RELATIONSHIPS.ID)
+            .forEach { endInTx(tx, it, userId) }
+        tx.deleteFrom(RELATIONSHIPS)
+            .where(RELATIONSHIPS.TRAINER_ID.eq(userId).or(RELATIONSHIPS.STUDENT_ID.eq(userId)))
+            .and(RELATIONSHIPS.STATUS.eq(RelationshipStatus.PENDING))
+            .execute()
+    }
+
+    private fun endInTx(tx: DSLContext, id: UUID, byUserId: UUID) {
         val now = OffsetDateTime.now()
-        dsl.transaction { cfg ->
-            val tx = cfg.dsl()
+        run {
             tx.update(RELATIONSHIPS)
                 .set(RELATIONSHIPS.STATUS, RelationshipStatus.ENDED)
                 .set(RELATIONSHIPS.ENDED_AT, now)
@@ -223,7 +279,7 @@ class RelationshipService(
             if (futureSessionIds.isNotEmpty()) {
                 tx.update(SESSIONS)
                     .set(SESSIONS.STATUS, "cancelled")
-                    .set(SESSIONS.CANCELLED_BY, me.id)
+                    .set(SESSIONS.CANCELLED_BY, byUserId)
                     .set(SESSIONS.CANCEL_REASON, "Bağlantı sonlandırıldı")
                     .set(SESSIONS.UPDATED_AT, now)
                     .where(SESSIONS.ID.`in`(futureSessionIds))
@@ -233,7 +289,7 @@ class RelationshipService(
                     .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(futureSessionIds))
                     .execute()
                 // Bağlantı bitince gelecekteki derslerin hakları her durumda iade edilir.
-                credits.onCancelled(tx, futureSessionIds, cancelledBy = me.id, burnAllowed = false)
+                credits.onCancelled(tx, futureSessionIds, cancelledBy = byUserId, burnAllowed = false)
             }
             tx.update(SESSION_SERIES)
                 .set(SESSION_SERIES.STATUS, "ended")
@@ -241,7 +297,6 @@ class RelationshipService(
                 .and(SESSION_SERIES.STATUS.`in`("requested", "active"))
                 .execute()
         }
-        return get(me, id)
     }
 
     /** Hoca, aktif bağlantıdaki öğrenciye kendi programlarından birini atar; `programId` null ise atamayı kaldırır. */

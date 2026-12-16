@@ -15,6 +15,9 @@ data class Principal(val uid: String, val email: String?, val name: String?)
 /** Mobil uygulamadan gelen token'ı doğrular. İleride başka bir kimlik sağlayıcıya geçmek sadece bu arayüzü değiştirmeyi gerektirir. */
 interface TokenVerifier {
     fun verify(token: String): Principal
+
+    /** Hesap silinince kimlik sağlayıcıdaki hesabı da siler. */
+    fun deleteAccount(uid: String) {}
 }
 
 class FirebaseTokenVerifier(credentials: String) : TokenVerifier {
@@ -37,6 +40,15 @@ class FirebaseTokenVerifier(credentials: String) : TokenVerifier {
         throw unauthorized("Oturum geçersiz veya süresi dolmuş")
     } catch (e: IllegalArgumentException) {
         throw unauthorized("Oturum geçersiz")
+    }
+
+    override fun deleteAccount(uid: String) {
+        try {
+            auth.deleteUser(uid)
+        } catch (e: FirebaseAuthException) {
+            // Firebase'de zaten yoksa sorun değil.
+            if (e.authErrorCode?.name != "USER_NOT_FOUND") throw e
+        }
     }
 }
 

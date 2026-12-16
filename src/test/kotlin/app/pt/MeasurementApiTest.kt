@@ -29,6 +29,7 @@ class MeasurementApiTest {
         val code = t.post("/api/invites", trainer).body["code"].asText()
         val rel = t.post("/api/invites/accept", student, mapOf("code" to code))
         assertEquals(200, rel.status)
+        t.patch("/api/me", student, mapOf("healthDataConsent" to true))
         return Triple(trainer, student, rel.body["id"].asText())
     }
 
@@ -81,5 +82,36 @@ class MeasurementApiTest {
         assertEquals(404, t.delete("/api/measurements/$id", trainer).status)
         assertEquals(204, t.delete("/api/measurements/$id", student).status)
         assertEquals(0, t.get("/api/relationships/$relId/measurements", student).body.size())
+    }
+
+    @Test
+    fun `olcum acik riza olmadan kaydedilemez, riza geri alininca olcumler silinir`() {
+        val (trainer, student, relId) = pair()
+        t.patch("/api/me", student, mapOf("healthDataConsent" to false))
+        assertEquals(false, t.get("/api/me", student).body["healthDataConsent"].asBoolean())
+        val byTrainer = t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 70))
+        assertEquals("health_consent_required", byTrainer.body["error"]["code"].asText())
+        assertEquals(409, t.post("/api/relationships/$relId/measurements", student, mapOf("weightKg" to 70)).status)
+
+        assertEquals(true, t.patch("/api/me", student, mapOf("healthDataConsent" to true)).body["healthDataConsent"].asBoolean())
+        assertEquals(201, t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 70)).status)
+        assertEquals(1, t.get("/api/relationships/$relId/measurements", student).body.size())
+
+        t.patch("/api/me", student, mapOf("healthDataConsent" to false))
+        assertEquals(0, t.get("/api/relationships/$relId/measurements", student).body.size())
+    }
+
+    @Test
+    fun `gizlilik onayi surumuyle kaydedilir, geri bildirim gonderilir`() {
+        val (_, student, _) = pair()
+        assertEquals(true, t.get("/api/me", student).body["privacyAcceptedVersion"].isNull)
+        assertEquals(400, t.post("/api/me/privacy-consent", student, mapOf("version" to "")).status)
+        val accepted = t.post("/api/me/privacy-consent", student, mapOf("version" to "2026-12-16"))
+        assertEquals("2026-12-16", accepted.body["privacyAcceptedVersion"].asText())
+
+        assertEquals(400, t.post("/api/feedback", student, mapOf("message" to "  ")).status)
+        assertEquals(400, t.post("/api/feedback", student, mapOf("message" to "x".repeat(2001))).status)
+        assertEquals(201, t.post("/api/feedback", student, mapOf("message" to "Takvim çok güzel", "appVersion" to "1.0.0", "platform" to "android")).status)
+        assertEquals(401, t.post("/api/feedback", null, mapOf("message" to "anonim")).status)
     }
 }

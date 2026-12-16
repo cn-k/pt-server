@@ -5,6 +5,7 @@ import app.pt.api.ErrorBody
 import app.pt.api.ErrorDetail
 import app.pt.api.badRequest
 import app.pt.api.unauthorized
+import app.pt.auth.Principal
 import app.pt.auth.TokenVerifier
 import app.pt.credits.AdjustPackageRequest
 import app.pt.credits.CreatePackageRequest
@@ -12,6 +13,9 @@ import app.pt.credits.CreditService
 import app.pt.credits.UpdatePolicyRequest
 import app.pt.measurements.CreateMeasurementRequest
 import app.pt.measurements.MeasurementService
+import app.pt.notifications.NotificationService
+import app.pt.notifications.PushTokenRequest
+import app.pt.notifications.UpdateNotificationSettingsRequest
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
 import app.pt.programs.LogSetRequest
@@ -30,12 +34,17 @@ import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RespondRequest
 import app.pt.sessions.AttendanceRequest
+import app.pt.sessions.AvailabilityService
+import app.pt.sessions.UpdateAvailabilityRequest
 import app.pt.sessions.CancelSessionRequest
 import app.pt.sessions.CreateSessionRequest
 import app.pt.sessions.SessionRespondRequest
 import app.pt.sessions.SessionService
 import app.pt.users.UpdateMeRequest
 import app.pt.users.User
+import app.pt.users.AccountService
+import app.pt.users.FeedbackRequest
+import app.pt.users.PrivacyConsentRequest
 import app.pt.users.UserService
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -61,6 +70,7 @@ fun objectMapper(): ObjectMapper = jacksonObjectMapper()
     .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
 
 private const val USER_ATTR = "currentUser"
+private const val PRINCIPAL_ATTR = "principal"
 
 /** HTTP katmanı: kimlik doğrulama, rotalar ve hata yönetimi. İş mantığı servislerdedir. */
 class ApiServer(
@@ -75,6 +85,9 @@ class ApiServer(
     private val credits: CreditService,
     private val measurements: MeasurementService,
     private val progress: ProgressService,
+    private val availability: AvailabilityService,
+    private val accounts: AccountService,
+    private val notifications: NotificationService,
 ) {
     fun create(): Javalin {
         return Javalin.create { cfg ->
@@ -90,6 +103,7 @@ class ApiServer(
             val header = ctx.header("Authorization") ?: throw unauthorized()
             if (!header.startsWith("Bearer ")) throw unauthorized()
             val principal = verifier.verify(header.removePrefix("Bearer ").trim())
+            ctx.attribute(PRINCIPAL_ATTR, principal)
             ctx.attribute(USER_ATTR, users.ensure(principal))
         }
 
@@ -100,9 +114,46 @@ class ApiServer(
 
         app.get("/api/me") { ctx -> ctx.json(ctx.user()) }
         app.patch("/api/me") { ctx -> ctx.json(users.updateMe(ctx.user(), ctx.body<UpdateMeRequest>())) }
+        app.get("/api/me/notification-settings") { ctx -> ctx.json(notifications.settings(ctx.user().id)) }
+        app.put("/api/me/notification-settings") { ctx ->
+            ctx.json(notifications.updateSettings(ctx.user(), ctx.body<UpdateNotificationSettingsRequest>()))
+        }
+        app.put("/api/me/push-token") { ctx ->
+            notifications.registerToken(ctx.user(), ctx.body<PushTokenRequest>())
+            ctx.status(204)
+        }
+        app.delete("/api/me/push-token") { ctx ->
+            notifications.removeToken(ctx.user(), ctx.body<PushTokenRequest>())
+            ctx.status(204)
+        }
+        app.post("/api/me/privacy-consent") { ctx -> ctx.json(users.acceptPrivacy(ctx.user(), ctx.body<PrivacyConsentRequest>())) }
+        app.post("/api/feedback") { ctx ->
+            users.submitFeedback(ctx.user(), ctx.body<FeedbackRequest>())
+            ctx.status(201)
+        }
+        app.delete("/api/me") { ctx ->
+            accounts.delete(ctx.user())
+            val uid = ctx.attribute<Principal>(PRINCIPAL_ATTR)?.uid
+            if (uid != null) {
+                try {
+                    verifier.deleteAccount(uid)
+                } catch (e: Exception) {
+                    // Veritabanındaki kayıt anonimleştirildi; kimlik hesabı silinemese de aynı kişi girerse boş bir hesapla başlar.
+                    log.error("Kimlik sağlayıcıdaki hesap silinemedi", e)
+                }
+            }
+            ctx.status(204)
+        }
 
         app.get("/api/me/summary") { ctx ->
             ctx.json(credits.trainerSummary(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
+        }
+        app.get("/api/me/availability") { ctx -> ctx.json(availability.mine(ctx.user())) }
+        app.put("/api/me/availability") { ctx ->
+            ctx.json(availability.replace(ctx.user(), ctx.body<UpdateAvailabilityRequest>()))
+        }
+        app.get("/api/relationships/{id}/availability") { ctx ->
+            ctx.json(availability.forRelationship(ctx.user(), ctx.uuidParam("id")))
         }
         app.get("/api/me/policy") { ctx -> ctx.json(credits.policy(ctx.user().id)) }
         app.put("/api/me/policy") { ctx -> ctx.json(credits.updatePolicy(ctx.user(), ctx.body<UpdatePolicyRequest>())) }

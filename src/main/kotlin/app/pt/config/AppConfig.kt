@@ -20,6 +20,8 @@ data class AppConfig(
     val authMode: AuthMode,
     val firebaseCredentials: String?,
     val inviteLinkBase: String,
+    /** Expo hesabında push güvenliği açıksa gerekir; boşsa bildirimler anahtarsız gönderilir. */
+    val expoAccessToken: String? = null,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -51,6 +53,7 @@ data class AppConfig(
                 authMode = authMode,
                 firebaseCredentials = env["FIREBASE_CREDENTIALS"],
                 inviteLinkBase = env["INVITE_LINK_BASE"] ?: "ptapp://invite",
+                expoAccessToken = env["EXPO_ACCESS_TOKEN"]?.takeIf { it.isNotBlank() },
             )
         }
     }
