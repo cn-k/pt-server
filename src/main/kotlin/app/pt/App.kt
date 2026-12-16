@@ -15,6 +15,9 @@ import app.pt.measurements.MeasurementService
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
 import app.pt.programs.LogSetRequest
+import app.pt.programs.MoveExerciseRequest
+import app.pt.programs.ProgramExerciseInput
+import app.pt.programs.WorkoutExerciseUpdate
 import app.pt.programs.ProgramInput
 import app.pt.programs.ProgramService
 import app.pt.programs.ProgressService
@@ -217,6 +220,20 @@ class ApiServer(
                     ctx.body<LogSetRequest>(),
                 ),
             )
+        }
+        app.post("/api/sessions/{id}/workout/exercises") { ctx ->
+            ctx.json(workouts.addExercise(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramExerciseInput>()))
+        }
+        app.put("/api/sessions/{id}/workout/exercises/{exerciseId}") { ctx ->
+            ctx.json(
+                workouts.updateExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<WorkoutExerciseUpdate>()),
+            )
+        }
+        app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}") { ctx ->
+            ctx.json(workouts.removeExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId")))
+        }
+        app.post("/api/sessions/{id}/workout/exercises/{exerciseId}/move") { ctx ->
+            ctx.json(workouts.moveExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<MoveExerciseRequest>()))
         }
         app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
             ctx.json(workouts.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex")))

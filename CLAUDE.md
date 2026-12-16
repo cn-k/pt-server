@@ -38,6 +38,8 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
 - Program paylaşımı (`relationships.program_shared`, V9, varsayılan kapalı, sadece hoca değiştirir: `PUT /api/relationships/{id}/program-sharing`). Kapalıyken öğrenci atanmış programın sadece adını ve gün adlarını görür (`assignedProgram.dayNames`); açıkken `GET /api/relationships/{id}/program` ile tamamını, salt okunur. Çalışma bitince öğrenci izin açık olsa bile programı da adını da görmez (program çalınmasın diye). Derse eklenen antrenman öğrenciye her zaman görünür; izin sadece programın tamamı için.
 - Pasif öğrenci = bağlantısı biten (`ended`). Yeniden başlamak için yeni davet; yeni bağlantı yeni bir kayıttır, eski paketlerin kalan hakları ona taşınmaz.
   Setleri hoca ve öğrenci tek tek girer. Set girilmiş antrenman değiştirilemez/kaldırılamaz.
+  Hoca dersin kopyasını derse özel düzenleyebilir, set girilmiş olsa bile (`canEditExercises`; iptal/red edilmiş derste değil): egzersiz ekle (`POST /api/sessions/{id}/workout/exercises`), hedef/not değiştir (`PUT .../exercises/{exerciseId}`), çıkar (`DELETE`, seti girilmişse 409 `has_logged_sets`), sırala (`POST .../move`, `up`/`down`). Programın kendisi değişmez.
+  Programsız antrenman: `PUT /api/sessions/{id}/workout` gövdesi `{ "empty": true, "name"? }` boş antrenman açar (varsayılan ad "Serbest antrenman").
 - Grup dersi ve deneme dersi: veri modeli destekler (session_participants çok satır, relationship_id null olabilir), arayüzde yok.
 - Sadece Türkçe, sadece Türkiye.
 

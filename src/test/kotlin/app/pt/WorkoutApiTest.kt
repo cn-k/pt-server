@@ -346,4 +346,59 @@ class WorkoutApiTest {
         assertEquals(403, t.get("/api/relationships/${p.relId}/program", p.student).status)
         assertTrue(rel(p.student)["assignedProgram"].isNull)
     }
+
+    @Test
+    fun `hoca derse ozel egzersiz ekler, duzenler, siralar ve cikarir, programsiz antrenman`() {
+        val p = pair()
+        val sessionId = scheduledSession(p)
+        val base = "/api/sessions/$sessionId/workout"
+        val curl = exerciseId(p.trainer, "Biceps Curl")
+        val crunch = exerciseId(p.trainer, "Crunch")
+
+        // Antrenman yokken egzersiz eklenemez; boş antrenman başlatılır.
+        assertEquals(404, t.post("$base/exercises", p.trainer, mapOf("exerciseId" to curl, "sets" to 3)).status)
+        assertEquals(400, t.put(base, p.trainer, emptyMap<String, Any>()).status)
+        val empty = t.put(base, p.trainer, mapOf("empty" to true))
+        assertEquals(200, empty.status, empty.body.toString())
+        assertEquals("Serbest antrenman", empty.body["workout"]["name"].asText())
+        assertEquals(0, empty.body["workout"]["exercises"].size())
+
+        // Öğrenci düzenleyemez; geçersiz set sayısı reddedilir.
+        assertEquals(403, t.post("$base/exercises", p.student, mapOf("exerciseId" to curl, "sets" to 3)).status)
+        assertEquals(400, t.post("$base/exercises", p.trainer, mapOf("exerciseId" to curl, "sets" to 0)).status)
+
+        t.post("$base/exercises", p.trainer, mapOf("exerciseId" to curl, "sets" to 3, "targetReps" to 10, "targetWeightKg" to 12.5))
+        val added = t.post("$base/exercises", p.trainer, mapOf("exerciseId" to crunch, "sets" to 2, "targetSeconds" to 30)).body["workout"]
+        assertEquals(listOf("Biceps Curl", "Crunch"), added["exercises"].map { it["exercise"]["name"].asText() })
+        val curlRow = added["exercises"][0]["id"].asText()
+        val crunchRow = added["exercises"][1]["id"].asText()
+
+        // Hedef değişir.
+        val updated = t.put("$base/exercises/$curlRow", p.trainer, mapOf("sets" to 4, "targetReps" to 8, "targetWeightKg" to 15)).body["workout"]
+        assertEquals(4, updated["exercises"][0]["sets"].asInt())
+        assertEquals(8, updated["exercises"][0]["targetReps"].asInt())
+
+        // Sıra değişir; uçtaki egzersiz yukarı taşınınca bir şey olmaz.
+        val moved = t.post("$base/exercises/$crunchRow/move", p.trainer, mapOf("direction" to "up")).body["workout"]
+        assertEquals(listOf("Crunch", "Biceps Curl"), moved["exercises"].map { it["exercise"]["name"].asText() })
+        val same = t.post("$base/exercises/$crunchRow/move", p.trainer, mapOf("direction" to "up")).body["workout"]
+        assertEquals(listOf("Crunch", "Biceps Curl"), same["exercises"].map { it["exercise"]["name"].asText() })
+        assertEquals(400, t.post("$base/exercises/$crunchRow/move", p.trainer, mapOf("direction" to "left")).status)
+
+        // Set girildikten sonra da eklenebilir; seti girilmiş egzersiz çıkarılamaz, girilmemiş çıkarılır.
+        assertEquals(200, t.put("$base/exercises/$curlRow/sets/1", p.student, mapOf("weightKg" to 15, "reps" to 8)).status)
+        val afterLog = t.get(base, p.trainer).body["workout"]
+        assertEquals(false, afterLog["canEditPlan"].asBoolean())
+        assertEquals(true, afterLog["canEditExercises"].asBoolean())
+        assertEquals("has_logged_sets", t.delete("$base/exercises/$curlRow", p.trainer).body["error"]["code"].asText())
+        val removed = t.delete("$base/exercises/$crunchRow", p.trainer)
+        assertEquals(200, removed.status, removed.body.toString())
+        assertEquals(listOf("Biceps Curl"), removed.body["workout"]["exercises"].map { it["exercise"]["name"].asText() })
+        assertEquals(1, removed.body["workout"]["exercises"][0]["position"].asInt())
+
+        // Başka dersin egzersizi bu dersten değiştirilemez.
+        val other = scheduledSession(p, weekOffset = 1)
+        t.put("/api/sessions/$other/workout", p.trainer, mapOf("empty" to true, "name" to "Kardiyo"))
+        assertEquals(404, t.delete("/api/sessions/$other/workout/exercises/$curlRow", p.trainer).status)
+    }
 }
