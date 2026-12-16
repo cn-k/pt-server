@@ -9,6 +9,7 @@ import app.pt.api.sqlStateOrNull
 import app.pt.api.tooManyRequests
 import app.pt.credits.CreditService
 import app.pt.db.generated.Tables.PROGRAMS
+import app.pt.db.generated.Tables.PROGRAM_DAYS
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.RELATIONSHIP_REQUEST_ATTEMPTS
 import app.pt.db.generated.Tables.SESSIONS
@@ -47,13 +48,21 @@ data class RelationshipView(
     val endedAt: OffsetDateTime?,
     /** Kullanılabilir paket hakkı; ilişkinin hiç paketi yoksa null. */
     val creditsRemaining: Int?,
-    /** Hocanın bu öğrenciye atadığı program; yoksa veya arşivlendiyse null. */
+    /**
+     * Hocanın bu öğrenciye atadığı program; yoksa veya arşivlendiyse null.
+     * Öğrenci programı sadece çalışma sürerken görür.
+     */
     val assignedProgram: ProgramRef?,
+    /** Hoca programın ayrıntılarını öğrenciye gösteriyor mu (GET /api/relationships/{id}/program). */
+    val programShared: Boolean,
 )
 
-data class ProgramRef(val id: UUID, val name: String)
+/** Atanmış programın adı ve günlerinin adları; ayrıntılar (egzersizler) paylaşım iznine bağlı. */
+data class ProgramRef(val id: UUID, val name: String, val dayNames: List<String> = emptyList())
 
 data class AssignProgramRequest(val programId: UUID?)
+
+data class ProgramSharingRequest(val shared: Boolean?)
 
 /**
  * Bağlantılar tek yönlüdür: sadece hoca öğrenci ekler. counterpartRole verilmezse "student" kabul edilir;
@@ -95,6 +104,17 @@ class RelationshipService(
             .orderBy(RELATIONSHIPS.CREATED_AT.desc())
             .fetch()
         val remaining = credits.remainingByRelationship(rows.map { it.get(RELATIONSHIPS.ID) })
+        val programIds = rows.mapNotNull { it.get(PROGRAMS.ID) }.distinct()
+        val dayNames = if (programIds.isEmpty()) {
+            emptyMap()
+        } else {
+            dsl.select(PROGRAM_DAYS.PROGRAM_ID, PROGRAM_DAYS.NAME)
+                .from(PROGRAM_DAYS)
+                .where(PROGRAM_DAYS.PROGRAM_ID.`in`(programIds))
+                .orderBy(PROGRAM_DAYS.POSITION)
+                .fetch()
+                .groupBy({ it.value1() }, { it.value2() })
+        }
         return rows.map { r ->
             val rel = r.into(RELATIONSHIPS)
             // E-posta, bağlantı bittikten sonra karşı tarafa gösterilmez.
@@ -105,7 +125,10 @@ class RelationshipService(
                 UserRef(rel.trainerId, r.get(trainer.DISPLAY_NAME), r.get(trainer.EMAIL).takeIf { showEmail }),
                 UserRef(rel.studentId, r.get(student.DISPLAY_NAME), r.get(student.EMAIL).takeIf { showEmail }),
                 remaining[rel.id],
-                r.get(PROGRAMS.ID)?.let { ProgramRef(it, r.get(PROGRAMS.NAME)) },
+                // Öğrenci, çalışma bitince atanmış programı (adını da) görmez.
+                r.get(PROGRAMS.ID)
+                    ?.takeIf { rel.trainerId == me.id || rel.status == RelationshipStatus.ACTIVE }
+                    ?.let { ProgramRef(it, r.get(PROGRAMS.NAME), dayNames[it].orEmpty()) },
             )
         }
     }
@@ -243,6 +266,37 @@ class RelationshipService(
         return get(me, id)
     }
 
+    /** Hoca, atanmış programın ayrıntılarını öğrenciye gösterir veya gizler. */
+    fun setProgramSharing(me: User, id: UUID, body: ProgramSharingRequest): RelationshipView {
+        val shared = body.shared ?: throw badRequest("invalid_shared", "shared alanı gerekli")
+        val rel = loadForParty(me, id)
+        if (rel.trainerId != me.id) throw forbidden("Sadece hoca program paylaşımını değiştirebilir")
+        if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
+        dsl.update(RELATIONSHIPS)
+            .set(RELATIONSHIPS.PROGRAM_SHARED, shared)
+            .where(RELATIONSHIPS.ID.eq(id))
+            .execute()
+        return get(me, id)
+    }
+
+    /**
+     * Atanmış programın kimliği, ayrıntılarını görme izni varsa. Hoca her zaman görür; öğrenci sadece
+     * çalışma sürerken ve hoca paylaşmışsa. Program yoksa veya arşivlendiyse 404.
+     */
+    fun sharedProgramId(me: User, id: UUID): UUID {
+        val rel = loadForParty(me, id)
+        if (rel.studentId == me.id) {
+            if (rel.status != RelationshipStatus.ACTIVE) throw forbidden("Bu programı artık göremezsiniz")
+            if (!rel.programShared) throw forbidden("Hocanız bu programın ayrıntılarını paylaşmadı")
+        }
+        val programId = rel.assignedProgramId ?: throw notFound("Atanmış program yok")
+        val visible = dsl.fetchExists(
+            dsl.selectFrom(PROGRAMS).where(PROGRAMS.ID.eq(programId)).and(PROGRAMS.ARCHIVED.isFalse),
+        )
+        if (!visible) throw notFound("Atanmış program yok")
+        return programId
+    }
+
     /** Karşı tarafın profili (e-posta, doğum tarihi, cinsiyet, telefon); sadece bağlantı aktifken. */
     fun counterpartProfile(me: User, id: UUID): ContactProfile {
         val rel = requireActiveForParty(me, id)
@@ -287,5 +341,6 @@ class RelationshipService(
         endedAt = rel.endedAt,
         creditsRemaining = creditsRemaining,
         assignedProgram = assignedProgram,
+        programShared = rel.programShared,
     )
 }

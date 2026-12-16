@@ -308,4 +308,42 @@ class WorkoutApiTest {
         assertEquals(200, cleared.status)
         assertTrue(cleared.body["assignedProgram"].isNull)
     }
+
+    @Test
+    fun `program paylasimi kapaliyken ogrenci sadece adlari gorur, calisma bitince hicbirini`() {
+        val p = pair()
+        val programId = pullDayProgram(p.trainer)["id"].asText()
+        fun rel(email: String) = t.get("/api/relationships", email).body.first { it["id"].asText() == p.relId }
+
+        // Atanmış program yokken.
+        assertEquals(404, t.get("/api/relationships/${p.relId}/program", p.trainer).status)
+        t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to programId))
+
+        // Varsayılan kapalı: öğrenci program ve gün adlarını görür, ayrıntıyı göremez; hoca görür.
+        val student = rel(p.student)
+        assertEquals(false, student["programShared"].asBoolean())
+        assertEquals("Hipertrofi 3 gün", student["assignedProgram"]["name"].asText())
+        assertEquals(listOf("Pull Day", "Push Day"), student["assignedProgram"]["dayNames"].map { it.asText() })
+        assertEquals(403, t.get("/api/relationships/${p.relId}/program", p.student).status)
+        assertEquals(200, t.get("/api/relationships/${p.relId}/program", p.trainer).status)
+
+        // Sadece hoca açıp kapatabilir.
+        assertEquals(403, t.put("/api/relationships/${p.relId}/program-sharing", p.student, mapOf("shared" to true)).status)
+        assertEquals(400, t.put("/api/relationships/${p.relId}/program-sharing", p.trainer, emptyMap<String, Any>()).status)
+        val shared = t.put("/api/relationships/${p.relId}/program-sharing", p.trainer, mapOf("shared" to true))
+        assertEquals(200, shared.status, shared.body.toString())
+        assertEquals(true, shared.body["programShared"].asBoolean())
+
+        val program = t.get("/api/relationships/${p.relId}/program", p.student)
+        assertEquals(200, program.status, program.body.toString())
+        assertEquals("Biceps Curl", program.body["days"][0]["exercises"][0]["exercise"]["name"].asText())
+
+        // Başkası göremez.
+        assertEquals(404, t.get("/api/relationships/${p.relId}/program", "yabanci@ornek.com").status)
+
+        // Çalışma bitince öğrenci izin açık olsa bile programı da adını da görmez.
+        assertEquals(200, t.post("/api/relationships/${p.relId}/end", p.trainer, emptyMap<String, Any>()).status)
+        assertEquals(403, t.get("/api/relationships/${p.relId}/program", p.student).status)
+        assertTrue(rel(p.student)["assignedProgram"].isNull)
+    }
 }

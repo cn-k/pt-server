@@ -21,6 +21,7 @@ import app.pt.programs.ProgressService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.AssignProgramRequest
+import app.pt.relationships.ProgramSharingRequest
 import app.pt.relationships.CreateRelationshipRequest
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
@@ -149,6 +150,12 @@ class ApiServer(
         }
         app.put("/api/relationships/{id}/program") { ctx ->
             ctx.json(relationships.assignProgram(ctx.user(), ctx.uuidParam("id"), ctx.body<AssignProgramRequest>()))
+        }
+        app.get("/api/relationships/{id}/program") { ctx ->
+            ctx.json(programs.load(relationships.sharedProgramId(ctx.user(), ctx.uuidParam("id"))))
+        }
+        app.put("/api/relationships/{id}/program-sharing") { ctx ->
+            ctx.json(relationships.setProgramSharing(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramSharingRequest>()))
         }
         app.post("/api/relationships/{id}/end") { ctx ->
             ctx.json(relationships.end(ctx.user(), ctx.uuidParam("id")))

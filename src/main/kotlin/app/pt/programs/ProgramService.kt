@@ -121,8 +121,17 @@ class ProgramService(private val dsl: DSLContext) {
     }
 
     fun get(me: User, id: UUID): ProgramView {
+        val owned = dsl.fetchExists(
+            dsl.selectFrom(PROGRAMS).where(PROGRAMS.ID.eq(id)).and(PROGRAMS.TRAINER_ID.eq(me.id)).and(PROGRAMS.ARCHIVED.isFalse),
+        )
+        if (!owned) throw notFound("Program bulunamadı")
+        return load(id)
+    }
+
+    /** Programın tamamı, sahiplik kontrolü olmadan. Yetkiyi çağıran kontrol eder (ör. paylaşılan atanmış program). */
+    fun load(id: UUID): ProgramView {
         val program = dsl.selectFrom(PROGRAMS)
-            .where(PROGRAMS.ID.eq(id)).and(PROGRAMS.TRAINER_ID.eq(me.id)).and(PROGRAMS.ARCHIVED.isFalse)
+            .where(PROGRAMS.ID.eq(id)).and(PROGRAMS.ARCHIVED.isFalse)
             .fetchOne() ?: throw notFound("Program bulunamadı")
         val days = dsl.selectFrom(PROGRAM_DAYS)
             .where(PROGRAM_DAYS.PROGRAM_ID.eq(id))
