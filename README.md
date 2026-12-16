@@ -114,10 +114,16 @@ Ders isteği örneği:
 
 ## Railway'e deploy
 
-1. Railway'de yeni proje → GitHub deposu olarak `pt-server` seçin. Kökteki `Dockerfile` ile derlenir.
-2. Projeye PostgreSQL ekleyin. Servisin değişkenlerinde `DATABASE_URL`'yi PostgreSQL'in `DATABASE_URL`'sine referans olarak bağlayın (internal adres burada çalışır).
-3. Değişkenler: `APP_ENV=production`, `AUTH_MODE=firebase`, `FIREBASE_CREDENTIALS` (JSON içeriği). `PORT`'u Railway kendisi verir.
-4. Veritabanı yedeklemesini açın.
+Canlı ortam geliştirme veritabanından ayrı bir Railway projesindedir.
+
+1. Railway'de yeni proje → GitHub deposu olarak `pt-server` seçin. Kökteki `Dockerfile` ile derlenir; `railway.json` sağlık kontrolünü (`/health`), yeniden başlatmayı ve tek kopyayı ayarlar.
+2. Projeye PostgreSQL ekleyin. Servisin değişkenlerinde `DATABASE_URL=${{Postgres.DATABASE_URL}}` (internal adres).
+3. Değişkenler: `APP_ENV=production`, `AUTH_MODE=firebase`, `FIREBASE_CREDENTIALS` (JSON içeriği; panelden yapıştırılır), isteğe bağlı `EXPO_ACCESS_TOKEN`. `PORT`'u Railway kendisi verir.
+4. Servis için genel bir alan adı oluşturun (Settings → Networking); mobil uygulamanın canlı sürümü bu `https://` adresini kullanır.
+5. Veritabanı yedeklemesini açın.
+6. Tek kopya çalıştırın: zamanlanmış işler (ders tamamlama, bildirimler) birden fazla kopyada iki kez çalışır.
+
+Migrasyonlar sunucu açılırken uygulanır. Uygulanmış bir migrasyonu asla değiştirmeyin.
 
 ## Yapı
 
