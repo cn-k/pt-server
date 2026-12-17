@@ -16,6 +16,12 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
 - E-postayla bağlantı isteği: `users.accepts_email_requests` ayarı, varsayılan kapalı. `POST /api/relationships` her durumda aynı
   202 yanıtını döner (hesap yok, ayar kapalı, bağlantı zaten var, iletildi); günde 10 deneme (`relationship_request_attempts`, hedef ne olursa olsun sayılır).
   Gönderenin bekleyen/reddedilen istekleri kendi listesinde görünmez. Hesabın varlığını sızdıran bir yanıt eklemeyin. Ana yol davet linki/kodu.
+- Salon ve franchise tasarımı (2026-12-16'da konuşuldu; tablo değişikliği ilk salon müşterisi netleşince yapılacak):
+  - Öğrenci (müşteri), paket ve fiyat kuruma ait; ders, çalışma saati ve kapasite salona ait. İptal ve gelmeme kuralı kurumda, istenirse salon bazında farklı. Program ve ölçüm hoca ve öğrencide kalır.
+  - Roller: kurum yöneticisi (tüm salonlar) ve salon yöneticisi (sadece kendi şubesi). Küçük salon sahibi için arka planda tek kurum ve tek salon açılır, kurum görünmez.
+  - Salon ilişkisinde öğrenci bağlama, paket ve kurallar salonda; ders planlama, yoklama, program ve ölçüm hocada. Özel ilişki bugünkü gibi. Kurum bilgisi hocaya değil hoca-öğrenci ilişkisine yazılır (aynı hocanın özel öğrencisi de olabilir).
+  - Paket tanımında iki ayar: nerede geçerli (tek salon / seçili salonlar / tüm kurum) ve kiminle (belirli hoca / kurumdaki her hoca). Her pakette satan salon yazılır (franchise'da gelir kimin). Hoca değiştirilebilen paket ilişkiye değil öğrenciye ait olur.
+  - Kural: paket ve ders koduna dokunurken "paket her zaman tek bir hocaya aittir" varsayımını yeni yerlere yayma.
 - Gelir modeli: karar dokümanında. Öğrenci ücretsiz; hoca aktif öğrenci sayısına göre kademeli abonelik; kurum hoca başına.
 - Bağlantı tek yönlü: sadece hoca öğrenci ekler. Hoca davet kodu/linki üretir (6 karakter, 7 gün, tek kullanım) ya da e-postayla istek atar; öğrenci kodu girer veya isteği kabul eder. Öğrencinin hocaya istek atması (`counterpartRole: "trainer"`) 400 `trainer_request_not_allowed` döner.
 - Kişisel bilgiler (V7): `users.birth_date`, `gender` (female/male/other), `phone`; hepsi isteğe bağlı, `PATCH /api/me` ile (boş metin temizler). Karşı taraf `GET /api/relationships/{id}/profile` ile sadece bağlantı aktifken görür (değilse 409).
