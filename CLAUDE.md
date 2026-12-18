@@ -87,15 +87,26 @@ Kotlin 2.4, JDK 21, Javalin 7, jOOQ 3.21 (DDLDatabase ile Flyway SQL'den kod ür
 
 Gizli bilgiler `.env`'de (git'e girmez) veya Railway değişkenlerinde. Değerleri sohbete veya commit'e yazmayın.
 
-## Durum (2026-12-15)
+## Durum (2026-12-18)
 
-Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), öğrenciye program atama (V6), kişisel bilgiler ve antrenman geçmişi (V7), öğrenci metrikleri ve hoca özeti, bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. Program paylaşma izni (V9), derse özel egzersiz düzenleme ve programsız antrenman da bitti. Çalışma saatleri, geri dönen öğrenci, hesap silme (V10), gizlilik onayı ve geri bildirim (V11), push bildirimlerinin sunucu tarafı (V12) da bitti. 2026-12-16: 62 test Testcontainers ile yerelde geçiyor. Mobilde bildirim kaydı (expo-notifications) henüz yok.
+Bitti: kimlik, hoca özelliği (V4), e-postayla isteğin isteğe bağlı olması (V5), öğrenciye program atama (V6), kişisel bilgiler ve antrenman geçmişi (V7), öğrenci metrikleri ve hoca özeti, bağlantı/davet, ders isteği/onay/iptal, haftalık seri, program ve set girişi, paket/hak, iptal ve gelmeme kuralı, yoklama. Program paylaşma izni (V9), derse özel egzersiz düzenleme ve programsız antrenman da bitti. Çalışma saatleri, geri dönen öğrenci, hesap silme (V10), gizlilik onayı ve geri bildirim (V11), push bildirimlerinin sunucu tarafı (V12) da bitti. 2026-12-16: 62 test Testcontainers ile yerelde geçiyor. E-posta doğrulaması ve davet şartları (V14) da bitti.
 Yerelde derlemek için JDK 21 gerekir (`JAVA_HOME=~/.sdkman/candidates/java/21.0.5-tem`); varsayılan Java 11 ile Gradle çalışmaz.
-Kullanıcı yerelde dev modunda telefonda deniyor (backend Mac'te, DB Railway'de `pt_db`; aynı sunucuda başka projenin DB'si de var).
+Yerelde dev modunda `pt_db` kullanılır. Canlı Firebase modunda çalışır.
+
+## Canlı ortam (Railway, proje `modest-transformation`)
+
+Postgres servisi başka projelerle ortaktır; başka veritabanlarına dokunmayın.
+
+- `pt-server`: GitHub `cn-k/pt-server` `main`'e push ile kendiliğinden deploy olur (`railway.json`, `/health`).
+  Adres `https://pt-server-production-a01f05b0.up.railway.app`. `APP_ENV=production`, `AUTH_MODE=firebase`, `DATABASE_URL` → `pt_prod`.
+- Veritabanı `pt_prod`, kendi kullanıcısıyla (`pt_db`'ye erişemez). Şifresi sadece Railway değişkenlerinde.
+- `backup`: her gün 02:00 UTC'de `pt_prod`'un şifreli yedeğini Google Drive'a yükler, 30 gün saklar.
+- `restore`: elle çalıştırılır (`RESTORE_CONFIRM=yes`), yedeği **yeni** bir veritabanına yükler. 2026-12-18'de prova edildi.
+  İkisi de ayrı depoda: `cn-k/backup` (yerelde `~/Desktop/projects/backup`). Acil durum adımları o deponun README'sinde.
 
 Sırada / açık:
-- Firebase moduna geçiş (Web app config mobilde, servis hesabı backend'de).
-- Google + Apple ile giriş (Expo Go'da çalışmaz, development build gerekir; iOS'ta Google varsa Apple da zorunlu).
-- Bildirimler (FCM/APNs, Expo Notifications).
-- Kullanılmayan tablolar: `organizations`, `gyms`, `gym_members`, `trainer_availability` — salon/kapasite ve müsaitlik mantığı henüz yazılmadı.
-- Railway'e deploy (Dockerfile hazır, Docker build hiç denenmedi). Canlı için ayrı PostgreSQL servisi önerildi.
+- `ExpoPushSender` Expo'nun hata biletlerini yok sayıyor: reddedilen bildirim "gönderildi" sayılıyor.
+- Mağazadan önce ayrı canlı Firebase projesi.
+- Google + Apple ile giriş (development build gerekir; iOS'ta Google varsa Apple da zorunlu).
+- Yedek gelmediğinde uyarı (`backup` servisinde `HEALTHCHECK_URL`).
+- Kullanılmayan tablolar: `organizations`, `gyms`, `gym_members` (kurum/salon mantığı henüz yazılmadı).
