@@ -5,6 +5,8 @@ import java.util.Locale
 import app.pt.api.conflict
 import app.pt.api.notFound
 import app.pt.db.generated.Tables.EXERCISES
+import app.pt.db.generated.Tables.EXERCISE_TAGS
+import app.pt.db.generated.Tables.TAGS
 import app.pt.db.generated.Tables.PROGRAMS
 import app.pt.db.generated.Tables.PROGRAM_DAYS
 import app.pt.db.generated.Tables.PROGRAM_DAY_EXERCISES
@@ -30,9 +32,25 @@ data class ExerciseView(
     val measureType: String,
     /** true ise hocanın kendi eklediği egzersiz. */
     val custom: Boolean,
+    /** İsteyenin gördüğü etiketler (hazır ve kendisinin taktıkları); sadece kütüphane listesinde dolu. */
+    val tagIds: List<UUID> = emptyList(),
+    /** Bunlardan hazır gelenler; kaldırılamaz. */
+    val fixedTagIds: List<UUID> = emptyList(),
 )
 
-data class CreateExerciseRequest(val name: String?, val muscleGroup: String? = null, val measureType: String?)
+data class CreateExerciseRequest(
+    val name: String?,
+    val muscleGroup: String? = null,
+    val measureType: String?,
+    val tagIds: List<UUID>? = null,
+)
+
+/** category: movement, region, chain; hocanın kendi etiketinde null. */
+data class TagView(val id: UUID, val name: String, val category: String?, val custom: Boolean)
+
+data class CreateTagRequest(val name: String?)
+
+data class ExerciseTagsRequest(val tagIds: List<UUID>?)
 
 data class ProgramExerciseInput(
     val exerciseId: UUID?,
@@ -75,11 +93,81 @@ data class ProgramDaySummary(val id: UUID, val name: String, val exerciseCount: 
 /** Hocanın program şablonları ve egzersiz kütüphanesi. */
 class ProgramService(private val dsl: DSLContext) {
 
-    fun listExercises(me: User): List<ExerciseView> =
-        dsl.selectFrom(EXERCISES)
+    private companion object {
+        const val MAX_TAG_NAME = 30
+        const val MAX_OWN_TAGS = 50
+    }
+
+    fun listExercises(me: User): List<ExerciseView> {
+        val links = tagLinks(me)
+        return dsl.selectFrom(EXERCISES)
             .where(EXERCISES.OWNER_ID.isNull.or(EXERCISES.OWNER_ID.eq(me.id)))
-            .orderBy(EXERCISES.MUSCLE_GROUP.nullsLast(), EXERCISES.NAME)
-            .fetch { it.toView() }
+            .orderBy(EXERCISES.NAME)
+            .fetch { it.toView().withTags(links[it.id].orEmpty()) }
+    }
+
+    fun listTags(me: User): List<TagView> =
+        dsl.selectFrom(TAGS)
+            .where(TAGS.OWNER_ID.isNull.or(TAGS.OWNER_ID.eq(me.id)))
+            .orderBy(TAGS.OWNER_ID.asc().nullsFirst(), TAGS.POSITION, TAGS.NAME)
+            .fetch { TagView(it.id, it.name, it.category, custom = it.ownerId != null) }
+
+    fun createTag(me: User, body: CreateTagRequest): TagView {
+        val name = body.name?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_TAG_NAME }
+            ?: throw badRequest("invalid_name", "Etiket adı 1 ile $MAX_TAG_NAME karakter arasında olmalı")
+        val existing = listTags(me)
+        if (existing.any { nameKey(it.name) == nameKey(name) }) throw conflict("tag_exists", "Bu isimde bir etiket zaten var")
+        if (existing.count { it.custom } >= MAX_OWN_TAGS) throw badRequest("too_many_tags", "En fazla $MAX_OWN_TAGS etiket ekleyebilirsiniz")
+        val id = UUID.randomUUID()
+        dsl.insertInto(TAGS).set(TAGS.ID, id).set(TAGS.OWNER_ID, me.id).set(TAGS.NAME, name).execute()
+        return TagView(id, name, category = null, custom = true)
+    }
+
+    fun deleteTag(me: User, tagId: UUID) {
+        val deleted = dsl.deleteFrom(TAGS).where(TAGS.ID.eq(tagId)).and(TAGS.OWNER_ID.eq(me.id)).execute()
+        if (deleted == 0) throw notFound("Etiket bulunamadı")
+    }
+
+    /** Egzersizde isteyenin göreceği etiketleri belirler. Hazır bağlar değişmez, gerisi sadece isteyene aittir. */
+    fun setExerciseTags(me: User, exerciseId: UUID, body: ExerciseTagsRequest): ExerciseView {
+        val tagIds = body.tagIds ?: throw badRequest("invalid_body", "tagIds gerekli")
+        val exercise = dsl.selectFrom(EXERCISES)
+            .where(EXERCISES.ID.eq(exerciseId))
+            .and(EXERCISES.OWNER_ID.isNull.or(EXERCISES.OWNER_ID.eq(me.id)))
+            .fetchOne() ?: throw notFound("Egzersiz bulunamadı")
+        dsl.transaction { cfg -> replaceOwnTags(cfg.dsl(), me, exerciseId, tagIds) }
+        return exercise.toView().withTags(tagLinks(me)[exerciseId].orEmpty())
+    }
+
+    private fun replaceOwnTags(tx: DSLContext, me: User, exerciseId: UUID, tagIds: List<UUID>) {
+        val wanted = tagIds.toSet()
+        val visible = tx.fetchCount(TAGS, TAGS.ID.`in`(wanted).and(TAGS.OWNER_ID.isNull.or(TAGS.OWNER_ID.eq(me.id))))
+        if (visible != wanted.size) throw badRequest("invalid_tag", "Etiket bulunamadı")
+        tx.deleteFrom(EXERCISE_TAGS)
+            .where(EXERCISE_TAGS.EXERCISE_ID.eq(exerciseId)).and(EXERCISE_TAGS.OWNER_ID.eq(me.id))
+            .execute()
+        val fixed = tx.select(EXERCISE_TAGS.TAG_ID).from(EXERCISE_TAGS)
+            .where(EXERCISE_TAGS.EXERCISE_ID.eq(exerciseId)).and(EXERCISE_TAGS.OWNER_ID.isNull)
+            .fetchSet(EXERCISE_TAGS.TAG_ID)
+        for (tagId in wanted - fixed) {
+            tx.insertInto(EXERCISE_TAGS)
+                .set(EXERCISE_TAGS.EXERCISE_ID, exerciseId)
+                .set(EXERCISE_TAGS.TAG_ID, tagId)
+                .set(EXERCISE_TAGS.OWNER_ID, me.id)
+                .execute()
+        }
+    }
+
+    /** egzersiz -> (etiket, hazır mı) */
+    private fun tagLinks(me: User): Map<UUID, List<Pair<UUID, Boolean>>> =
+        dsl.select(EXERCISE_TAGS.EXERCISE_ID, EXERCISE_TAGS.TAG_ID, EXERCISE_TAGS.OWNER_ID)
+            .from(EXERCISE_TAGS)
+            .where(EXERCISE_TAGS.OWNER_ID.isNull.or(EXERCISE_TAGS.OWNER_ID.eq(me.id)))
+            .fetch()
+            .groupBy({ it.value1() }, { it.value2() to (it.value3() == null) })
+
+    private fun ExerciseView.withTags(links: List<Pair<UUID, Boolean>>) =
+        copy(tagIds = links.map { it.first }, fixedTagIds = links.filter { it.second }.map { it.first })
 
     fun createExercise(me: User, body: CreateExerciseRequest): ExerciseView {
         val name = body.name?.trim()?.takeIf { it.isNotEmpty() && it.length <= 200 }
@@ -90,7 +178,9 @@ class ProgramService(private val dsl: DSLContext) {
         if (listExercises(me).any { nameKey(it.name) == key }) {
             throw conflict("exercise_exists", "Bu isimde bir egzersiz zaten var. Listeden seçin.")
         }
-        val record = dsl.insertInto(EXERCISES)
+        val record = dsl.transactionResult { cfg ->
+            val tx = cfg.dsl()
+            val inserted = tx.insertInto(EXERCISES)
             .set(EXERCISES.ID, UUID.randomUUID())
             .set(EXERCISES.OWNER_ID, me.id)
             .set(EXERCISES.NAME, name)
@@ -98,7 +188,10 @@ class ProgramService(private val dsl: DSLContext) {
             .set(EXERCISES.MEASURE_TYPE, measureType)
             .returning()
             .fetchSingle()
-        return record.toView()
+            replaceOwnTags(tx, me, inserted.id, body.tagIds.orEmpty())
+            inserted
+        }
+        return record.toView().withTags(tagLinks(me)[record.id].orEmpty())
     }
 
     /** İsim karşılaştırması: büyük/küçük harf, fazla boşluk ve Türkçe I/İ/ı farkı sayılmaz. */

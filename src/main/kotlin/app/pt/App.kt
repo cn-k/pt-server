@@ -21,6 +21,8 @@ import app.pt.notifications.PushTokenRequest
 import app.pt.notifications.UpdateNotificationSettingsRequest
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
+import app.pt.programs.CreateTagRequest
+import app.pt.programs.ExerciseTagsRequest
 import app.pt.programs.LogSetRequest
 import app.pt.programs.MoveExerciseRequest
 import app.pt.programs.ProgramExerciseInput
@@ -265,6 +267,15 @@ class ApiServer(
         }
 
         app.get("/api/exercises") { ctx -> ctx.json(programs.listExercises(ctx.user())) }
+        app.put("/api/exercises/{id}/tags") { ctx ->
+            ctx.json(programs.setExerciseTags(ctx.user(), ctx.uuidParam("id"), ctx.body<ExerciseTagsRequest>()))
+        }
+        app.get("/api/tags") { ctx -> ctx.json(programs.listTags(ctx.user())) }
+        app.post("/api/tags") { ctx -> ctx.status(201).json(programs.createTag(ctx.user(), ctx.body<CreateTagRequest>())) }
+        app.delete("/api/tags/{id}") { ctx ->
+            programs.deleteTag(ctx.user(), ctx.uuidParam("id"))
+            ctx.status(204)
+        }
         app.post("/api/exercises") { ctx ->
             ctx.status(201).json(programs.createExercise(ctx.user(), ctx.body<CreateExerciseRequest>()))
         }
