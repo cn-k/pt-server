@@ -38,7 +38,7 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
   Hoca ve öğrenci aynı saatte iki derse giremez (DB'de EXCLUDE kısıtı + servis kontrolü).
 - Paket/hak: paket hoca↔öğrenci ilişkisine ait. Onayda hak ayrılır (reserved), ders yapılınca kullanılır (consumed).
   İptal/gelmemede hocanın kuralına göre iade veya yanar (burned). Paket eklendiği günden itibaren dersleri karşılar
-  (geçmiş derslere düşülmez). Birden fazla pakette önce son kullanma tarihi en yakın olan. Hak devri yok, kapatma var. Fiyat sadece kayıt.
+  (geçmiş derslere düşülmez). Birden fazla pakette önce son kullanma tarihi en yakın olan. Hak devri yok, kapatma var. Fiyat sadece kayıt. Kalan hak paketin ders sayısını geçemez: elle ekleme (+) sadece daha önce düşülen dersleri geri verir (409 `exceeds_package`); fazladan ders için yeni paket.
 - Program: hoca şablon yazar (günler, egzersizler, hedef set/tekrar/kg/süre). Program günü derse KOPYALANIR (şablon sonradan değişse ders değişmez).
 - Çalışma saatleri (`trainer_availability`, `sessions/AvailabilityService`; `GET/PUT /api/me/availability`, `GET /api/relationships/{id}/availability`): saat girilmemişse her saat açık; girilmişse öğrencinin ders isteği bir aralığa tamamen sığmalı (400 `outside_working_hours`). Hoca kendisi her saate ders koyabilir. Mobilde gün başına tek aralık.
 - Geri dönen öğrenci: aynı hoca-öğrenci çiftinin biten (`ended`) bağlantısı varsa davet kodu veya e-posta isteğinin kabulü yeni kayıt açmaz, eskisini yeniden aktif eder (kalan haklar, dersler, ölçümler, atanmış program geri gelir; e-posta isteğinin bekleyen kaydı silinir).

@@ -219,10 +219,15 @@ class CreditApiTest {
         assertEquals(403, t.post("/api/packages/$pkgId/adjust", p.student, mapOf("amount" to 1)).status)
         assertEquals(404, t.get("/api/relationships/${p.relId}/credits", "yabanci@ornek.com").status)
 
-        val gift = t.post("/api/packages/$pkgId/adjust", p.trainer, mapOf("amount" to 1, "note" to "Hediye ders"))
-        assertEquals(200, gift.status, gift.body.toString())
-        assertEquals(3, gift.body["remaining"].asInt())
-        assertEquals(409, t.post("/api/packages/$pkgId/adjust", p.trainer, mapOf("amount" to -4)).status)
+        // Kalan hak paketin ders sayısını geçemez: +1 sadece düşülen dersi geri ekler.
+        assertEquals(409, t.post("/api/packages/$pkgId/adjust", p.trainer, mapOf("amount" to 1)).status)
+        val taken = t.post("/api/packages/$pkgId/adjust", p.trainer, mapOf("amount" to -1))
+        assertEquals(200, taken.status, taken.body.toString())
+        assertEquals(1, taken.body["remaining"].asInt())
+        assertEquals(409, t.post("/api/packages/$pkgId/adjust", p.trainer, mapOf("amount" to 2)).status)
+        val back = t.post("/api/packages/$pkgId/adjust", p.trainer, mapOf("amount" to 1))
+        assertEquals(2, back.body["remaining"].asInt())
+        assertEquals(409, t.post("/api/packages/$pkgId/adjust", p.trainer, mapOf("amount" to -3)).status)
 
         val id = scheduled(p, nextMondayAt(20)).single()["id"].asText()
         assertEquals("reserved", session(id, p.student)["creditState"].asText())

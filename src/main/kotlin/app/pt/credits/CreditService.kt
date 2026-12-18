@@ -343,7 +343,12 @@ class CreditService(
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             lockRelationship(tx, rel.id)
-            val remaining = packageViews(tx, rel.id).single { it.id == pkg.id }.remaining
+            val view = packageViews(tx, rel.id).single { it.id == pkg.id }
+            val remaining = view.remaining
+            // Kalan hak paketin ders sayısını geçemez: ekleme sadece daha önce düşülen dersleri geri verir.
+            if (amount > 0 && view.adjustments + amount > 0) {
+                throw conflict("exceeds_package", "Kalan hak paketin ders sayısını geçemez. Fazladan ders için yeni paket ekleyin.")
+            }
             if (remaining + amount < 0) {
                 throw conflict("insufficient_credits", "Pakette düşülecek kadar boş hak yok (kalan: $remaining)")
             }
