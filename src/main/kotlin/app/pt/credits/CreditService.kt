@@ -89,7 +89,10 @@ data class CreatePackageRequest(
     val expiresOn: LocalDate? = null,
     val price: BigDecimal? = null,
     val note: String? = null,
+    val paid: Boolean? = false,
 )
+
+data class PackagePaymentRequest(val paid: Boolean?)
 
 data class AdjustPackageRequest(val amount: Int?, val note: String? = null)
 
@@ -109,6 +112,7 @@ data class PackageView(
     val note: String?,
     val createdAt: OffsetDateTime,
     val closedAt: OffsetDateTime?,
+    val paid: Boolean,
 )
 
 data class LedgerEntryView(
@@ -324,9 +328,24 @@ class CreditService(
                 .set(PACKAGES.STATUS, PackageStatus.ACTIVE)
                 .set(PACKAGES.PRICE, body.price)
                 .set(PACKAGES.NOTE, note)
+                .set(PACKAGES.PAID_AT, if (body.paid == true) now() else null)
                 .set(PACKAGES.CREATED_AT, now())
                 .execute()
             allocateLocked(tx, rel.id, me.id)
+        }
+        return summary(me, rel.id)
+    }
+
+    /** Ödeme bilgisi sadece kayıttır; kapatılmış pakette de işaretlenebilir. */
+    fun setPayment(me: User, packageId: UUID, body: PackagePaymentRequest): CreditSummary {
+        val (pkg, rel) = loadPackageForTrainer(me, packageId)
+        val paid = body.paid ?: throw badRequest("invalid_body", "paid alanı gerekli")
+        // Zaten ödenmiş pakette ilk ödeme zamanı korunur.
+        if (paid != (pkg.paidAt != null)) {
+            dsl.update(PACKAGES)
+                .set(PACKAGES.PAID_AT, if (paid) now() else null)
+                .where(PACKAGES.ID.eq(pkg.id))
+                .execute()
         }
         return summary(me, rel.id)
     }
@@ -545,6 +564,7 @@ class CreditService(
                 status = p.status,
                 price = p.price,
                 note = p.note,
+                paid = p.paidAt != null,
                 createdAt = p.createdAt.atZoneSameInstant(zone).toOffsetDateTime(),
                 closedAt = p.closedAt?.atZoneSameInstant(zone)?.toOffsetDateTime(),
             )

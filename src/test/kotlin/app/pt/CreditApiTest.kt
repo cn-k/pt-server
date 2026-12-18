@@ -210,6 +210,27 @@ class CreditApiTest {
     }
 
     @Test
+    fun `odeme durumunu sadece hoca isaretler, hak hesabini etkilemez`() {
+        val p = pair()
+        val unpaid = addPackage(p, 5)["packages"][0]
+        assertEquals(false, unpaid["paid"].asBoolean())
+        val id = unpaid["id"].asText()
+        assertEquals(403, t.put("/api/packages/$id/payment", p.student, mapOf("paid" to true)).status)
+
+        val paid = t.put("/api/packages/$id/payment", p.trainer, mapOf("paid" to true))
+        assertEquals(200, paid.status, paid.body.toString())
+        assertEquals(true, paid.body["packages"][0]["paid"].asBoolean())
+        assertEquals(5, paid.body["remaining"].asInt())
+
+        t.post("/api/packages/$id/close", p.trainer)
+        val undone = t.put("/api/packages/$id/payment", p.trainer, mapOf("paid" to false))
+        assertEquals(false, undone.body["packages"][0]["paid"].asBoolean())
+
+        val atCreation = addPackage(p, 2, mapOf("paid" to true))["packages"]
+        assertEquals(1, atCreation.count { it["paid"].asBoolean() })
+    }
+
+    @Test
     fun `paket duzeltme, kapatma ve yetki kurallari`() {
         val p = pair()
         val pkgId = addPackage(p, 2)["packages"][0]["id"].asText()

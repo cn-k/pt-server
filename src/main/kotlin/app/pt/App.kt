@@ -8,6 +8,7 @@ import app.pt.api.unauthorized
 import app.pt.auth.Principal
 import app.pt.auth.TokenVerifier
 import app.pt.credits.AdjustPackageRequest
+import app.pt.credits.PackagePaymentRequest
 import app.pt.credits.CreatePackageRequest
 import app.pt.credits.CreditService
 import app.pt.credits.UpdatePolicyRequest
@@ -163,6 +164,9 @@ class ApiServer(
         app.get("/api/relationships/{id}/credits") { ctx -> ctx.json(credits.summary(ctx.user(), ctx.uuidParam("id"))) }
         app.post("/api/relationships/{id}/packages") { ctx ->
             ctx.status(201).json(credits.createPackage(ctx.user(), ctx.uuidParam("id"), ctx.body<CreatePackageRequest>()))
+        }
+        app.put("/api/packages/{id}/payment") { ctx ->
+            ctx.json(credits.setPayment(ctx.user(), ctx.uuidParam("id"), ctx.body<PackagePaymentRequest>()))
         }
         app.post("/api/packages/{id}/adjust") { ctx ->
             ctx.json(credits.adjust(ctx.user(), ctx.uuidParam("id"), ctx.body<AdjustPackageRequest>()))
