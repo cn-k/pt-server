@@ -15,6 +15,7 @@ import app.pt.credits.CreditService
 import app.pt.credits.UpdatePolicyRequest
 import app.pt.measurements.CreateMeasurementRequest
 import app.pt.measurements.MeasurementService
+import app.pt.health.ReviewParqRequest
 import app.pt.health.ParqService
 import app.pt.health.SubmitParqRequest
 import app.pt.notifications.NotificationService
@@ -220,6 +221,9 @@ class ApiServer(
         }
         app.get("/api/relationships/{id}/parq") { ctx ->
             ctx.json(parq.get(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.post("/api/relationships/{id}/parq/review") { ctx ->
+            ctx.json(parq.review(ctx.user(), ctx.uuidParam("id"), ctx.body<ReviewParqRequest>()))
         }
         app.post("/api/relationships/{id}/parq") { ctx ->
             ctx.status(201).json(parq.submit(ctx.user(), ctx.uuidParam("id"), ctx.body<SubmitParqRequest>()))

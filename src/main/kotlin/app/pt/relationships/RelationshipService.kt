@@ -12,6 +12,7 @@ import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
 import app.pt.api.tooManyRequests
 import app.pt.credits.CreditService
+import app.pt.db.generated.Tables.PARQ_RESPONSES
 import app.pt.db.generated.Tables.PROGRAMS
 import app.pt.db.generated.Tables.PROGRAM_DAYS
 import app.pt.db.generated.Tables.RELATIONSHIPS
@@ -62,6 +63,8 @@ data class RelationshipView(
     val programShared: Boolean,
     /** Bu kullanıcı bu bağlantıda ölçüm ekleyebilir mi ([MeasurementPolicy]). */
     val canAddMeasurement: Boolean,
+    /** Sadece aktif bağlantıda hocaya: öğrencinin henüz görmediği bir sağlık formu var. */
+    val parqReviewNeeded: Boolean = false,
 )
 
 /** Atanmış programın adı ve günlerinin adları; ayrıntılar (egzersizler) paylaşım iznine bağlı. */
@@ -122,6 +125,15 @@ class RelationshipService(
                 .fetch()
                 .groupBy({ it.value1() }, { it.value2() })
         }
+        val myStudents = rows.map { it.into(RELATIONSHIPS) }
+            .filter { it.trainerId == me.id && it.status == RelationshipStatus.ACTIVE }
+            .map { it.studentId }
+        val latestParq: Map<UUID, UUID> = dsl.select(PARQ_RESPONSES.USER_ID, PARQ_RESPONSES.ID)
+            .from(PARQ_RESPONSES)
+            .where(PARQ_RESPONSES.USER_ID.`in`(myStudents))
+            .orderBy(PARQ_RESPONSES.CREATED_AT)
+            .fetch()
+            .associate { it.value1() to it.value2() }
         return rows.map { r ->
             val rel = r.into(RELATIONSHIPS)
             // E-posta, bağlantı bittikten sonra karşı tarafa gösterilmez.
@@ -136,6 +148,8 @@ class RelationshipService(
                 r.get(PROGRAMS.ID)
                     ?.takeIf { rel.trainerId == me.id || rel.status == RelationshipStatus.ACTIVE }
                     ?.let { ProgramRef(it, r.get(PROGRAMS.NAME), dayNames[it].orEmpty()) },
+                parqReviewNeeded = rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE &&
+                    latestParq[rel.studentId]?.let { it != rel.parqReviewedId } == true,
             )
         }
     }
@@ -422,6 +436,7 @@ class RelationshipService(
         student: UserRef,
         creditsRemaining: Int?,
         assignedProgram: ProgramRef?,
+        parqReviewNeeded: Boolean,
     ) = RelationshipView(
         id = rel.id,
         trainer = trainer,
@@ -437,5 +452,6 @@ class RelationshipService(
         assignedProgram = assignedProgram,
         programShared = rel.programShared,
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
+        parqReviewNeeded = parqReviewNeeded,
     )
 }

@@ -1,5 +1,8 @@
 package app.pt.health
 
+import app.pt.api.notFound
+import app.pt.notifications.NotificationService
+import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.api.badRequest
 import app.pt.api.conflict
 import app.pt.api.forbidden
@@ -28,7 +31,16 @@ data class ParqView(
     val expired: Boolean,
 )
 
-data class ParqEnvelope(val latest: ParqView?)
+data class ParqEnvelope(
+    val latest: ParqView?,
+    /** Bütün formlar, en yeni en üstte. Formlar değiştirilmez; her gönderim yeni kayıttır. */
+    val history: List<ParqView>,
+    /** Sadece hocaya: "Gördüm" dediği son form ve en yeni formu henüz görüp görmediği. */
+    val reviewedId: UUID?,
+    val reviewNeeded: Boolean,
+)
+
+data class ReviewParqRequest(val responseId: UUID? = null)
 
 data class SubmitParqRequest(
     val answers: Map<String, Boolean?>? = null,
@@ -53,12 +65,24 @@ class ParqService(
             if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
             if (rel.trainerId != me.id) throw forbidden()
         }
-        val latest = dsl.selectFrom(PARQ_RESPONSES)
+        val history = dsl.selectFrom(PARQ_RESPONSES)
             .where(PARQ_RESPONSES.USER_ID.eq(rel.studentId))
             .orderBy(PARQ_RESPONSES.CREATED_AT.desc())
-            .limit(1)
-            .fetchOne()
-        return ParqEnvelope(latest?.toView())
+            .fetch()
+            .map { it.toView() }
+        val latest = history.firstOrNull()
+        val reviewedId = rel.parqReviewedId.takeIf { rel.trainerId == me.id }
+        return ParqEnvelope(latest, history, reviewedId, rel.trainerId == me.id && latest != null && latest.id != reviewedId)
+    }
+
+    /** Hoca en yeni formu gördüğünü işaretler. Bu arada yeni form geldiyse 409: görülmemiş form onaylanmaz. */
+    fun review(me: User, relationshipId: UUID, body: ReviewParqRequest): ParqEnvelope {
+        val rel = relationships.requireActiveForParty(me, relationshipId)
+        if (rel.trainerId != me.id) throw forbidden("Sağlık formunu sadece hoca onaylayabilir")
+        val latest = get(me, relationshipId).latest ?: throw notFound("Sağlık formu yok")
+        if (body.responseId != latest.id) throw conflict("parq_changed", "Öğrenci formu yeniden doldurdu. Yeni halini inceleyin.")
+        dsl.update(RELATIONSHIPS).set(RELATIONSHIPS.PARQ_REVIEWED_ID, latest.id).where(RELATIONSHIPS.ID.eq(rel.id)).execute()
+        return get(me, relationshipId)
     }
 
     fun submit(me: User, relationshipId: UUID, body: SubmitParqRequest): ParqView {
@@ -104,8 +128,38 @@ class ParqService(
             cleared = !general.any { it } || !followUpYes
             createdAt = OffsetDateTime.now(clock)
         }
-        record.store()
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val previous = tx.selectFrom(PARQ_RESPONSES)
+                .where(PARQ_RESPONSES.USER_ID.eq(me.id))
+                .orderBy(PARQ_RESPONSES.CREATED_AT.desc())
+                .limit(1)
+                .fetchOne()
+                ?.toView()
+            tx.executeInsert(record)
+            notifyTrainers(tx, me, previous, record.toView())
+        }
         return record.toView()
+    }
+
+    /** Aktif hocalara haber verir; "engel yok"tan "danışılmalı"ya dönüş bildirimde ayrıca söylenir. */
+    private fun notifyTrainers(tx: DSLContext, student: User, previous: ParqView?, next: ParqView) {
+        val title = when {
+            previous == null -> "Sağlık formu dolduruldu"
+            previous.answers == next.answers && previous.details == next.details -> "Sağlık formu yenilendi"
+            else -> "Sağlık formu değişti"
+        }
+        val result = when {
+            next.cleared -> "Fiziksel aktiviteye engel yok."
+            previous?.cleared == true -> "Dikkat: artık uzmana danışılması gerekiyor."
+            else -> "Uzmana danışılmalı."
+        }
+        tx.selectFrom(RELATIONSHIPS)
+            .where(RELATIONSHIPS.STUDENT_ID.eq(student.id)).and(RELATIONSHIPS.STATUS.eq(RelationshipStatus.ACTIVE))
+            .fetch()
+            .forEach {
+                NotificationService.enqueue(tx, it.trainerId, "$title: ${student.displayName}", result, relationshipId = it.id)
+            }
     }
 
     private fun ParqResponsesRecord.toView() = ParqView(

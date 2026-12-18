@@ -149,7 +149,11 @@ class NotificationService(
             .where(PUSH_TOKENS.USER_ID.`in`(pending.map { it.userId }.distinct()))
             .fetchGroups(PUSH_TOKENS.USER_ID, PUSH_TOKENS.TOKEN)
         val messages = pending.flatMap { n ->
-            tokens[n.userId].orEmpty().map { PushMessage(it, n.title, n.body, n.sessionId?.let { id -> mapOf("sessionId" to id.toString()) } ?: emptyMap()) }
+            val data = buildMap {
+                n.sessionId?.let { put("sessionId", it.toString()) }
+                n.relationshipId?.let { put("parqRelationshipId", it.toString()) }
+            }
+            tokens[n.userId].orEmpty().map { PushMessage(it, n.title, n.body, data) }
         }
         val now = OffsetDateTime.now(clock)
         try {
@@ -224,13 +228,21 @@ class NotificationService(
         }
 
         /** Bildirimi kuyruğa yazar; çağıranın işlemi içinde çalışır. */
-        fun enqueue(tx: DSLContext, userId: UUID, title: String, body: String, sessionId: UUID? = null) {
+        fun enqueue(
+            tx: DSLContext,
+            userId: UUID,
+            title: String,
+            body: String,
+            sessionId: UUID? = null,
+            relationshipId: UUID? = null,
+        ) {
             tx.insertInto(NOTIFICATION_OUTBOX)
                 .set(NOTIFICATION_OUTBOX.ID, UUID.randomUUID())
                 .set(NOTIFICATION_OUTBOX.USER_ID, userId)
                 .set(NOTIFICATION_OUTBOX.TITLE, title.take(200))
                 .set(NOTIFICATION_OUTBOX.BODY, body.take(500))
                 .set(NOTIFICATION_OUTBOX.SESSION_ID, sessionId)
+                .set(NOTIFICATION_OUTBOX.RELATIONSHIP_ID, relationshipId)
                 .execute()
         }
 
