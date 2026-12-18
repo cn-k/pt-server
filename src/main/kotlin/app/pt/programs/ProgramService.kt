@@ -1,6 +1,8 @@
 package app.pt.programs
 
 import app.pt.api.badRequest
+import java.util.Locale
+import app.pt.api.conflict
 import app.pt.api.notFound
 import app.pt.db.generated.Tables.EXERCISES
 import app.pt.db.generated.Tables.PROGRAMS
@@ -84,6 +86,10 @@ class ProgramService(private val dsl: DSLContext) {
             ?: throw badRequest("invalid_name", "Egzersiz adı 1 ile 200 karakter arasında olmalı")
         val measureType = body.measureType?.takeIf { it in MeasureType.ALL }
             ?: throw badRequest("invalid_measure_type", "Ölçü türü 'weight_reps', 'reps' veya 'time' olmalı")
+        val key = nameKey(name)
+        if (listExercises(me).any { nameKey(it.name) == key }) {
+            throw conflict("exercise_exists", "Bu isimde bir egzersiz zaten var. Listeden seçin.")
+        }
         val record = dsl.insertInto(EXERCISES)
             .set(EXERCISES.ID, UUID.randomUUID())
             .set(EXERCISES.OWNER_ID, me.id)
@@ -94,6 +100,10 @@ class ProgramService(private val dsl: DSLContext) {
             .fetchSingle()
         return record.toView()
     }
+
+    /** İsim karşılaştırması: büyük/küçük harf, fazla boşluk ve Türkçe I/İ/ı farkı sayılmaz. */
+    private fun nameKey(name: String): String =
+        name.trim().replace(Regex("\\s+"), " ").replace('İ', 'i').replace('I', 'i').replace('ı', 'i').lowercase(Locale.ROOT)
 
     fun list(me: User): List<ProgramSummary> {
         val programs = dsl.selectFrom(PROGRAMS)

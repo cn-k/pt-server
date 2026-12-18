@@ -90,6 +90,15 @@ class WorkoutApiTest {
         // Başka hoca bu özel egzersizi görmez ve programına ekleyemez.
         val other = pair().trainer
         assertTrue(t.get("/api/exercises", other).body.none { it["name"].asText() == "Kettlebell Swing" })
+
+        // Aynı ad iki kez eklenemez: kendi egzersiziyle de genel kütüphaneyle de (büyük/küçük harf, boşluk ve i/ı farkı sayılmaz).
+        for (name in listOf("  kettlebell   SWING ", "bench press", "DIPS", "ŞINAV")) {
+            val again = t.post("/api/exercises", p.trainer, mapOf("name" to name, "measureType" to "reps"))
+            assertEquals(409, again.status, "$name: ${again.body}")
+        }
+        // Başka hocanın egzersizi engel değildir.
+        t.readyToInvite(other)
+        assertEquals(201, t.post("/api/exercises", other, mapOf("name" to "Kettlebell Swing", "measureType" to "reps")).status)
         val res = t.post(
             "/api/programs",
             other,
