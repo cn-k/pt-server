@@ -234,6 +234,12 @@ class ApiServer(
         app.get("/api/relationships/{id}/program") { ctx ->
             ctx.json(programs.load(relationships.sharedProgramId(ctx.user(), ctx.uuidParam("id"))))
         }
+        app.get("/api/relationships/{id}/programs") { ctx ->
+            ctx.json(relationships.programHistory(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.get("/api/relationships/{id}/programs/{assignmentId}") { ctx ->
+            ctx.json(relationships.assignedProgramContent(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("assignmentId")))
+        }
         app.put("/api/relationships/{id}/program-sharing") { ctx ->
             ctx.json(relationships.setProgramSharing(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramSharingRequest>()))
         }

@@ -311,11 +311,15 @@ class ProgramService(private val dsl: DSLContext) {
 
     fun archive(me: User, id: UUID) {
         get(me, id)
-        dsl.update(PROGRAMS)
-            .set(PROGRAMS.ARCHIVED, true)
-            .set(PROGRAMS.UPDATED_AT, OffsetDateTime.now())
-            .where(PROGRAMS.ID.eq(id))
-            .execute()
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            ProgramHistory.closeProgram(tx, id, OffsetDateTime.now())
+            tx.update(PROGRAMS)
+                .set(PROGRAMS.ARCHIVED, true)
+                .set(PROGRAMS.UPDATED_AT, OffsetDateTime.now())
+                .where(PROGRAMS.ID.eq(id))
+                .execute()
+        }
     }
 
     private data class ValidProgram(val name: String, val notes: String?, val days: List<ValidDay>)

@@ -1,5 +1,8 @@
 package app.pt.relationships
 
+import app.pt.programs.ProgramAssignmentView
+import app.pt.programs.ProgramHistory
+import app.pt.programs.ProgramView
 import app.pt.measurements.MeasurementPolicy
 import app.pt.api.SqlState
 import app.pt.api.badRequest
@@ -273,6 +276,7 @@ class RelationshipService(
                 .set(RELATIONSHIPS.ENDED_AT, now)
                 .where(RELATIONSHIPS.ID.eq(id))
                 .execute()
+            ProgramHistory.close(tx, id, now)
 
             val futureSessionIds = tx.select(SESSIONS.ID)
                 .from(SESSIONS)
@@ -319,10 +323,23 @@ class RelationshipService(
             )
             if (!owned) throw notFound("Program bulunamadı")
         }
-        dsl.update(RELATIONSHIPS)
-            .set(RELATIONSHIPS.ASSIGNED_PROGRAM_ID, programId)
-            .where(RELATIONSHIPS.ID.eq(id))
-            .execute()
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            // Kilit: aynı anda iki atama iki açık kayıt bırakmasın.
+            val current = tx.select(RELATIONSHIPS.ASSIGNED_PROGRAM_ID).from(RELATIONSHIPS)
+                .where(RELATIONSHIPS.ID.eq(id)).forUpdate()
+                .fetchSingle().value1()
+            if (current == programId) return@transaction
+            val now = OffsetDateTime.now()
+            ProgramHistory.close(tx, id, now)
+            if (programId != null) {
+                tx.update(RELATIONSHIPS)
+                    .set(RELATIONSHIPS.ASSIGNED_PROGRAM_ID, programId)
+                    .where(RELATIONSHIPS.ID.eq(id))
+                    .execute()
+                ProgramHistory.open(tx, id, programId, now)
+            }
+        }
         return get(me, id)
     }
 
@@ -355,6 +372,23 @@ class RelationshipService(
         )
         if (!visible) throw notFound("Atanmış program yok")
         return programId
+    }
+
+    /** Atanan programların geçmişi. Öğrenci, çalışma bitince program adlarını da görmez. */
+    fun programHistory(me: User, id: UUID): List<ProgramAssignmentView> {
+        val rel = loadForParty(me, id)
+        if (rel.studentId == me.id && rel.status != RelationshipStatus.ACTIVE) return emptyList()
+        return ProgramHistory.list(dsl, rel.id)
+    }
+
+    /** Geçmişteki (ya da güncel) bir programın içeriği; öğrenci için paylaşım kuralı aynen geçerli. */
+    fun assignedProgramContent(me: User, id: UUID, assignmentId: UUID): ProgramView {
+        val rel = loadForParty(me, id)
+        if (rel.studentId == me.id) {
+            if (rel.status != RelationshipStatus.ACTIVE) throw forbidden("Bu programı artık göremezsiniz")
+            if (!rel.programShared) throw forbidden("Hocanız program ayrıntılarını paylaşmadı")
+        }
+        return ProgramHistory.program(dsl, rel.id, assignmentId) ?: throw notFound("Program bulunamadı")
     }
 
     /** Karşı tarafın profili (e-posta, doğum tarihi, cinsiyet, telefon); sadece bağlantı aktifken. */
