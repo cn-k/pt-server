@@ -1,5 +1,6 @@
 package app.pt.relationships
 
+import app.pt.measurements.MeasurementPolicy
 import app.pt.api.SqlState
 import app.pt.api.badRequest
 import app.pt.api.conflict
@@ -56,6 +57,8 @@ data class RelationshipView(
     val assignedProgram: ProgramRef?,
     /** Hoca programın ayrıntılarını öğrenciye gösteriyor mu (GET /api/relationships/{id}/program). */
     val programShared: Boolean,
+    /** Bu kullanıcı bu bağlantıda ölçüm ekleyebilir mi ([MeasurementPolicy]). */
+    val canAddMeasurement: Boolean,
 )
 
 /** Atanmış programın adı ve günlerinin adları; ayrıntılar (egzersizler) paylaşım iznine bağlı. */
@@ -399,5 +402,6 @@ class RelationshipService(
         creditsRemaining = creditsRemaining,
         assignedProgram = assignedProgram,
         programShared = rel.programShared,
+        canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
     )
 }

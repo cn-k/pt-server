@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
+import java.time.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -34,13 +35,16 @@ class MeasurementApiTest {
     }
 
     @Test
-    fun `hoca ve ogrenci olcum girer, ikisi de gorur`() {
+    fun `olcumu sadece hoca girer, ikisi de gorur`() {
         val (trainer, student, relId) = pair()
+        fun canAdd(who: String) = t.get("/api/relationships", who).body.first { it["id"].asText() == relId }["canAddMeasurement"].asBoolean()
+        assertTrue(canAdd(trainer))
+        assertFalse(canAdd(student))
         val byTrainer = t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 80.5, "waistCm" to 90))
         assertEquals(201, byTrainer.status)
         assertTrue(byTrainer.body["recordedByMe"].asBoolean())
-        val byStudent = t.post("/api/relationships/$relId/measurements", student, mapOf("weightKg" to 79.2))
-        assertEquals(201, byStudent.status)
+        assertEquals(403, t.post("/api/relationships/$relId/measurements", student, mapOf("weightKg" to 79.2)).status)
+        assertEquals(201, t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 79.2)).status)
 
         val seenByStudent = t.get("/api/relationships/$relId/measurements", student)
         assertEquals(200, seenByStudent.status)
@@ -49,6 +53,24 @@ class MeasurementApiTest {
         assertEquals(2, seenByTrainer.body.size())
         val trainerEntry = seenByTrainer.body.first { it["waistCm"].isNumber }
         assertEquals(0, BigDecimal("80.5").compareTo(trainerEntry["weightKg"].decimalValue()))
+    }
+
+    @Test
+    fun `dort bolge deri kivrimindan yag orani hesaplanir`() {
+        val (trainer, student, relId) = pair()
+        val url = "/api/relationships/$relId/measurements"
+        val folds = mapOf("bicepsMm" to 8, "tricepsMm" to 12, "subscapularMm" to 14, "suprailiacMm" to 16)
+        // Cinsiyet ve doğum tarihi yoksa hesaplanamaz; ölçüm yine kaydedilir.
+        assertTrue(t.post(url, trainer, folds).body["bodyFatPct"].isNull)
+
+        t.patch("/api/me", student, mapOf("gender" to "male", "birthDate" to LocalDate.now().minusYears(25).toString()))
+        // Toplam 50 mm, erkek 20-29: D = 1.1631 - 0.0632 * log10(50) = 1.05573; Siri: 495/D - 450 = 18.9
+        val computed = t.post(url, trainer, folds)
+        assertEquals(0, BigDecimal("18.9").compareTo(computed.body["bodyFatPct"].decimalValue()), computed.body.toString())
+        // Elle girilen oran korunur.
+        val manual = t.post(url, trainer, folds + ("bodyFatPct" to 20))
+        assertEquals(20, manual.body["bodyFatPct"].asInt())
+        assertEquals(201, t.post(url, trainer, mapOf("heightCm" to 180, "neckCm" to 38, "calfCm" to 37)).status)
     }
 
     @Test
@@ -66,7 +88,7 @@ class MeasurementApiTest {
     @Test
     fun `baglanti bitince hoca goremez, ogrenci gorur`() {
         val (trainer, student, relId) = pair()
-        t.post("/api/relationships/$relId/measurements", student, mapOf("weightKg" to 70))
+        t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 70))
         assertEquals(200, t.post("/api/relationships/$relId/end", trainer).status)
         assertEquals(409, t.get("/api/relationships/$relId/measurements", trainer).status)
         assertEquals(1, t.get("/api/relationships/$relId/measurements", student).body.size())
@@ -76,10 +98,9 @@ class MeasurementApiTest {
     fun `olcumu sadece giren ya da ogrencinin kendisi siler`() {
         val (trainer, student, relId) = pair()
         val other = pair()
-        val id = t.post("/api/relationships/$relId/measurements", student, mapOf("weightKg" to 70)).body["id"].asText()
+        val id = t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 70)).body["id"].asText()
         assertEquals(404, t.delete("/api/measurements/$id", other.first).status)
-        assertFalse(t.get("/api/relationships/$relId/measurements", trainer).body[0]["recordedByMe"].asBoolean())
-        assertEquals(404, t.delete("/api/measurements/$id", trainer).status)
+        assertFalse(t.get("/api/relationships/$relId/measurements", student).body[0]["recordedByMe"].asBoolean())
         assertEquals(204, t.delete("/api/measurements/$id", student).status)
         assertEquals(0, t.get("/api/relationships/$relId/measurements", student).body.size())
     }
@@ -91,7 +112,6 @@ class MeasurementApiTest {
         assertEquals(false, t.get("/api/me", student).body["healthDataConsent"].asBoolean())
         val byTrainer = t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 70))
         assertEquals("health_consent_required", byTrainer.body["error"]["code"].asText())
-        assertEquals(409, t.post("/api/relationships/$relId/measurements", student, mapOf("weightKg" to 70)).status)
 
         assertEquals(true, t.patch("/api/me", student, mapOf("healthDataConsent" to true)).body["healthDataConsent"].asBoolean())
         assertEquals(201, t.post("/api/relationships/$relId/measurements", trainer, mapOf("weightKg" to 70)).status)

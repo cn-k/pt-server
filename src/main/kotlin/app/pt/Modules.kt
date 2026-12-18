@@ -7,6 +7,7 @@ import app.pt.config.AppConfig
 import app.pt.config.AuthMode
 import app.pt.credits.CreditService
 import app.pt.db.Database
+import app.pt.health.ParqService
 import app.pt.measurements.MeasurementService
 import app.pt.notifications.ExpoPushSender
 import app.pt.notifications.NotificationService
@@ -44,11 +45,12 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { ProgramService(get()) }
     single { WorkoutService(get()) }
     single { MeasurementService(get(), get(), get()) }
+    single { ParqService(get(), get(), get()) }
     single { ProgressService(get(), get()) }
     single { AvailabilityService(get(), get()) }
     single { AccountService(get(), get()) }
     single<PushSender> { ExpoPushSender(config.expoAccessToken) }
     single { NotificationService(get(), get(), get()) }
-    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { Jobs(get(), get()) }
 }

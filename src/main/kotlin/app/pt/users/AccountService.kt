@@ -1,6 +1,7 @@
 package app.pt.users
 
 import app.pt.db.generated.Tables.BODY_MEASUREMENTS
+import app.pt.db.generated.Tables.PARQ_RESPONSES
 import app.pt.db.generated.Tables.FEEDBACK
 import app.pt.db.generated.Tables.NOTIFICATION_OUTBOX
 import app.pt.db.generated.Tables.PUSH_TOKENS
@@ -24,6 +25,7 @@ class AccountService(private val dsl: DSLContext, private val relationships: Rel
             val tx = cfg.dsl()
             relationships.endAllForDeletion(tx, me.id)
             tx.deleteFrom(BODY_MEASUREMENTS).where(BODY_MEASUREMENTS.USER_ID.eq(me.id)).execute()
+            tx.deleteFrom(PARQ_RESPONSES).where(PARQ_RESPONSES.USER_ID.eq(me.id)).execute()
             tx.deleteFrom(TRAINER_AVAILABILITY).where(TRAINER_AVAILABILITY.TRAINER_ID.eq(me.id)).execute()
             tx.deleteFrom(RELATIONSHIP_REQUEST_ATTEMPTS).where(RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID.eq(me.id)).execute()
             tx.deleteFrom(INVITES).where(INVITES.TRAINER_ID.eq(me.id)).and(INVITES.USED_AT.isNull).execute()

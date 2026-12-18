@@ -14,6 +14,8 @@ import app.pt.credits.CreditService
 import app.pt.credits.UpdatePolicyRequest
 import app.pt.measurements.CreateMeasurementRequest
 import app.pt.measurements.MeasurementService
+import app.pt.health.ParqService
+import app.pt.health.SubmitParqRequest
 import app.pt.notifications.NotificationService
 import app.pt.notifications.PushTokenRequest
 import app.pt.notifications.UpdateNotificationSettingsRequest
@@ -87,6 +89,7 @@ class ApiServer(
     private val workouts: WorkoutService,
     private val credits: CreditService,
     private val measurements: MeasurementService,
+    private val parq: ParqService,
     private val progress: ProgressService,
     private val availability: AvailabilityService,
     private val accounts: AccountService,
@@ -203,6 +206,12 @@ class ApiServer(
         }
         app.post("/api/relationships/{id}/measurements") { ctx ->
             ctx.status(201).json(measurements.create(ctx.user(), ctx.uuidParam("id"), ctx.body<CreateMeasurementRequest>()))
+        }
+        app.get("/api/relationships/{id}/parq") { ctx ->
+            ctx.json(parq.get(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.post("/api/relationships/{id}/parq") { ctx ->
+            ctx.status(201).json(parq.submit(ctx.user(), ctx.uuidParam("id"), ctx.body<SubmitParqRequest>()))
         }
         app.delete("/api/measurements/{id}") { ctx ->
             measurements.delete(ctx.user(), ctx.uuidParam("id"))

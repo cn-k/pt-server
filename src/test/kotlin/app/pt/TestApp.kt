@@ -4,6 +4,7 @@ import app.pt.auth.DevTokenVerifier
 import app.pt.config.AppConfig
 import app.pt.credits.CreditService
 import app.pt.measurements.MeasurementService
+import app.pt.health.ParqService
 import app.pt.programs.ProgressService
 import app.pt.config.AuthMode
 import app.pt.config.DatabaseUrl
@@ -89,6 +90,7 @@ class TestApp : AutoCloseable {
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
             ProgramService(database.dsl), WorkoutService(database.dsl), credits,
             MeasurementService(database.dsl, relationships, clock),
+            ParqService(database.dsl, relationships, clock),
             ProgressService(database.dsl, relationships),
             AvailabilityService(database.dsl, relationships),
             AccountService(database.dsl, relationships),

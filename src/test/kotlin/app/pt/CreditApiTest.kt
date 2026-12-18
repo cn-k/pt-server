@@ -378,7 +378,7 @@ class CreditApiTest {
         t.patch("/api/me", p.student, mapOf("displayName" to "Ayşe Yılmaz", "phone" to "+90 532 123 45 67", "gender" to "female", "healthDataConsent" to true))
         addPackage(p, 8)
         val sessionId = scheduled(p, nextMondayAt(10))[0]["id"].asText()
-        assertEquals(201, t.post("/api/relationships/${p.relId}/measurements", p.student, mapOf("weightKg" to 60)).status)
+        assertEquals(201, t.post("/api/relationships/${p.relId}/measurements", p.trainer, mapOf("weightKg" to 60)).status)
         val oldId = t.get("/api/me", p.student).body["id"].asText()
 
         assertEquals(204, t.delete("/api/me", p.student).status)

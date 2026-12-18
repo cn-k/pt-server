@@ -8,6 +8,7 @@ import app.pt.api.sqlStateOrNull
 import app.pt.api.tooManyRequests
 import app.pt.auth.Principal
 import app.pt.db.generated.Tables.BODY_MEASUREMENTS
+import app.pt.db.generated.Tables.PARQ_RESPONSES
 import app.pt.db.generated.Tables.FEEDBACK
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.UsersRecord
@@ -174,6 +175,7 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
             if (r.healthDataConsent == false) {
                 // Açık rıza geri alınınca ölçümler işlenmez: hepsi silinir.
                 tx.deleteFrom(BODY_MEASUREMENTS).where(BODY_MEASUREMENTS.USER_ID.eq(user.id)).execute()
+                tx.deleteFrom(PARQ_RESPONSES).where(PARQ_RESPONSES.USER_ID.eq(user.id)).execute()
             }
             val update = tx.update(USERS)
                 .set(USERS.DISPLAY_NAME, name ?: user.displayName)
