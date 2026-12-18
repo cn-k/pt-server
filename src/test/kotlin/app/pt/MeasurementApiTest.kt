@@ -71,6 +71,8 @@ class MeasurementApiTest {
         val manual = t.post(url, trainer, folds + ("bodyFatPct" to 20))
         assertEquals(20, manual.body["bodyFatPct"].asInt())
         assertEquals(201, t.post(url, trainer, mapOf("heightCm" to 180, "neckCm" to 38, "calfCm" to 37)).status)
+        assertEquals(0, BigDecimal("41.5").compareTo(t.post(url, trainer, mapOf("musclePct" to 41.5)).body["musclePct"].decimalValue()))
+        assertEquals(400, t.post(url, trainer, mapOf("musclePct" to 95)).status)
     }
 
     @Test
