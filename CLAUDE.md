@@ -36,6 +36,7 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
 - Dersler: 30 dk ızgara, süre 30'un katı (30–240, varsayılan 60). 1 ders = 1 hak (süreden bağımsız). Saatler UTC saklanır, Europe/Istanbul gösterilir.
   Tek seferlik veya haftalık seri. Seri + istisna modeli: "sadece bu" / "bu ve sonrası" iptali. Seriler 12 hafta ileriye üretilir (Jobs, saatlik).
   Hoca ve öğrenci aynı saatte iki derse giremez (DB'de EXCLUDE kısıtı + servis kontrolü).
+- Saat değiştirme (V15, `POST /api/sessions/{id}/reschedule { startsAt }`; süre değişmez): onaylanmamış istek doğrudan taşınır, onay taşıyanın karşı tarafına geçer (seri isteği bütün olarak taşınır). Onaylı derste yeni saat önerilir (`proposed_starts_at/by`), karşı taraf `.../reschedule/respond { accept, startsAt }` ile yanıtlar, gönderen `DELETE .../reschedule` ile geri çeker; onaya kadar eski saat geçerli, eski ya da yeni saat geçince teklif düşer. Ayrılan hak aynen kalır. İptal süresi geçtiyse öğrenci değiştiremez (409 `too_late`). Seride sadece o ders değişir.
 - Paket/hak: paket hoca↔öğrenci ilişkisine ait. Onayda hak ayrılır (reserved), ders yapılınca kullanılır (consumed).
   İptal/gelmemede hocanın kuralına göre iade veya yanar (burned). Paket eklendiği günden itibaren dersleri karşılar
   (geçmiş derslere düşülmez). Birden fazla pakette önce son kullanma tarihi en yakın olan. Hak devri yok, kapatma var. Fiyat sadece kayıt. Kalan hak paketin ders sayısını geçemez: elle ekleme (+) sadece daha önce düşülen dersleri geri verir (409 `exceeds_package`); fazladan ders için yeni paket.

@@ -39,6 +39,8 @@ import app.pt.sessions.UpdateAvailabilityRequest
 import app.pt.sessions.CancelSessionRequest
 import app.pt.sessions.CreateSessionRequest
 import app.pt.sessions.SessionRespondRequest
+import app.pt.sessions.RescheduleRequest
+import app.pt.sessions.RescheduleRespondRequest
 import app.pt.sessions.SessionService
 import app.pt.users.UpdateMeRequest
 import app.pt.users.User
@@ -231,6 +233,15 @@ class ApiServer(
         }
         app.post("/api/sessions/{id}/respond") { ctx ->
             ctx.json(sessions.respond(ctx.user(), ctx.uuidParam("id"), ctx.body<SessionRespondRequest>()))
+        }
+        app.post("/api/sessions/{id}/reschedule") { ctx ->
+            ctx.json(sessions.reschedule(ctx.user(), ctx.uuidParam("id"), ctx.body<RescheduleRequest>()))
+        }
+        app.post("/api/sessions/{id}/reschedule/respond") { ctx ->
+            ctx.json(sessions.respondReschedule(ctx.user(), ctx.uuidParam("id"), ctx.body<RescheduleRespondRequest>()))
+        }
+        app.delete("/api/sessions/{id}/reschedule") { ctx ->
+            ctx.json(sessions.withdrawReschedule(ctx.user(), ctx.uuidParam("id")))
         }
         app.post("/api/sessions/{id}/cancel") { ctx ->
             ctx.json(sessions.cancel(ctx.user(), ctx.uuidParam("id"), ctx.body<CancelSessionRequest>()))

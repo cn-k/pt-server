@@ -34,6 +34,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 object SessionRules {
@@ -77,7 +78,13 @@ data class CreateSessionRequest(
     val repeatUntil: LocalDate? = null,
 )
 
-data class SessionRespondRequest(val accept: Boolean?)
+/** startsAt: yanıtlayanın gördüğü saat; istek bu arada taşındıysa yanıt reddedilir. */
+data class SessionRespondRequest(val accept: Boolean?, val startsAt: OffsetDateTime? = null)
+
+data class RescheduleRequest(val startsAt: OffsetDateTime?)
+
+/** startsAt: yanıtlanan yeni saat. */
+data class RescheduleRespondRequest(val accept: Boolean?, val startsAt: OffsetDateTime?)
 
 /** Hoca dersten sonra (veya ders başladıktan sonra) öğrencinin gelip gelmediğini işaretler. */
 data class AttendanceRequest(val attended: Boolean?)
@@ -108,6 +115,12 @@ data class SessionView(
     val lateCancelBurnsCredit: Boolean,
     /** Hoca, ders başladıktan sonra "geldi / gelmedi" işaretleyebilir. */
     val canMarkAttendance: Boolean,
+    /** Onaylanmış derste karşı tarafın onayını bekleyen yeni saat; yoksa null. */
+    val proposedStartsAt: OffsetDateTime?,
+    val proposedEndsAt: OffsetDateTime?,
+    val proposedByMe: Boolean,
+    val canReschedule: Boolean,
+    val canRespondReschedule: Boolean,
 )
 
 const val HISTORY_LIMIT = 50
@@ -272,6 +285,7 @@ class SessionService(
         val session = loadForParty(me, id)
         if (session.status != SessionStatus.REQUESTED) throw conflict("not_pending", "Bu ders isteği artık beklemede değil")
         if (session.requestedBy == me.id) throw forbidden("Kendi gönderdiğiniz isteği yanıtlayamazsınız")
+        if (body.startsAt != null && !body.startsAt.isEqual(session.startsAt)) throw timeChanged()
 
         val newStatus = if (accept) SessionStatus.SCHEDULED else SessionStatus.REJECTED
         val participantStatus = if (accept) "confirmed" else "cancelled"
@@ -319,6 +333,203 @@ class SessionService(
     }
 
 
+    fun reschedule(me: User, id: UUID, body: RescheduleRequest): List<SessionView> {
+        val startsAt = body.startsAt ?: throw badRequest("invalid_start", "Başlangıç zamanı gerekli")
+        loadForParty(me, id)
+        val ids = dsl.transactionResult { cfg ->
+            val tx = cfg.dsl()
+            val session = lockSession(tx, id)
+            if (session.status !in SessionStatus.OCCUPYING || !isFuture(session.startsAt)) {
+                throw conflict("not_reschedulable", "Bu dersin saati artık değiştirilemez")
+            }
+            val duration = Duration.between(session.startsAt, session.endsAt).toMinutes().toInt()
+            validateSlot(startsAt, duration)
+            if (!isFuture(startsAt)) throw badRequest("start_in_past", "Geçmiş bir saate ders taşınamaz")
+            if (startsAt.isEqual(session.startsAt)) throw badRequest("same_time", "Ders zaten bu saatte")
+            if (me.id != session.trainerId) {
+                AvailabilityService.violation(tx, session.trainerId, startsAt.atZoneSameInstant(zone), duration)
+                    ?.let { throw badRequest("outside_working_hours", it) }
+            }
+            if (session.status == SessionStatus.REQUESTED) {
+                moveRequest(tx, me, session, startsAt)
+            } else {
+                proposeTime(tx, me, session, startsAt)
+            }
+        }
+        return byIds(me, ids)
+    }
+
+    /** Henüz onaylanmamış istek doğrudan taşınır; onay, taşıyanın karşısındaki tarafa geçer. */
+    private fun moveRequest(tx: DSLContext, me: User, session: SessionsRecord, startsAt: OffsetDateTime): List<UUID> {
+        val series = session.seriesId?.let {
+            tx.selectFrom(SESSION_SERIES).where(SESSION_SERIES.ID.eq(it)).forUpdate().fetchSingle()
+        }?.takeIf { it.status == SeriesStatus.REQUESTED }
+        val rows = if (series == null) {
+            listOf(session)
+        } else {
+            tx.selectFrom(SESSIONS)
+                .where(SESSIONS.SERIES_ID.eq(series.id))
+                .and(SESSIONS.STATUS.eq(SessionStatus.REQUESTED))
+                .orderBy(SESSIONS.STARTS_AT)
+                .forUpdate()
+                .fetch()
+        }
+        val target = startsAt.atZoneSameInstant(zone)
+        val days = ChronoUnit.DAYS.between(session.startsAt.atZoneSameInstant(zone).toLocalDate(), target.toLocalDate())
+        val moves = rows.map { row ->
+            val date = row.startsAt.atZoneSameInstant(zone).toLocalDate().plusDays(days)
+            row to ZonedDateTime.of(date, target.toLocalTime(), zone).toOffsetDateTime()
+        }
+        lockParticipants(tx, session)
+        val ids = rows.map { it.id }
+        // Serinin dersleri birbirinin eski saatine taşınabilir; kısıta takılmamak için taşıma yönünün ucundan başlanır.
+        for ((row, start) in if (startsAt.isAfter(session.startsAt)) moves.asReversed() else moves) {
+            val end = start.plusMinutes(Duration.between(row.startsAt, row.endsAt).toMinutes())
+            requireFree(tx, row, start, end, ignore = ids)
+            updateTime(tx, row.id, start, end)
+            tx.update(SESSIONS)
+                .set(SESSIONS.REQUESTED_BY, me.id)
+                .set(SESSIONS.ORIGINAL_STARTS_AT, row.seriesId?.let { start })
+                .where(SESSIONS.ID.eq(row.id))
+                .execute()
+        }
+        if (series != null) {
+            tx.update(SESSION_SERIES)
+                .set(SESSION_SERIES.WEEKDAY, target.dayOfWeek.value.toShort())
+                .set(SESSION_SERIES.LOCAL_START_TIME, target.toLocalTime())
+                .set(SESSION_SERIES.STARTS_ON, series.startsOn.plusDays(days))
+                .set(SESSION_SERIES.ENDS_ON, series.endsOn?.plusDays(days))
+                .set(SESSION_SERIES.GENERATED_UNTIL, series.generatedUntil.plusDays(days))
+                .set(SESSION_SERIES.REQUESTED_BY, me.id)
+                .where(SESSION_SERIES.ID.eq(series.id))
+                .execute()
+        }
+        notifyCounterpart(tx, me, session, "Ders isteğinin saati değişti", NotificationService.dayTime(startsAt))
+        return ids
+    }
+
+    /** Onaylanmış derste yeni saat önerilir; karşı taraf onaylayana kadar eski saat geçerlidir. */
+    private fun proposeTime(tx: DSLContext, me: User, session: SessionsRecord, startsAt: OffsetDateTime): List<UUID> {
+        if (me.id != session.trainerId && credits.isLateCancel(credits.policy(session.trainerId, tx), session.startsAt)) {
+            throw conflict("too_late", "Hocanızın iptal süresi geçtiği için dersin saatini değiştiremezsiniz")
+        }
+        if (hasOpenProposal(session) && session.proposedBy != me.id) {
+            throw conflict("proposal_pending", "Önce karşı tarafın saat değişikliği isteğini yanıtlayın")
+        }
+        lockParticipants(tx, session)
+        val end = startsAt.plus(Duration.between(session.startsAt, session.endsAt))
+        requireFree(tx, session, startsAt, end, ignore = listOf(session.id))
+        tx.update(SESSIONS)
+            .set(SESSIONS.PROPOSED_STARTS_AT, startsAt)
+            .set(SESSIONS.PROPOSED_BY, me.id)
+            .set(SESSIONS.UPDATED_AT, OffsetDateTime.now(clock))
+            .where(SESSIONS.ID.eq(session.id))
+            .execute()
+        val change = "${NotificationService.dayTime(session.startsAt)} → ${NotificationService.dayTime(startsAt)}"
+        notifyCounterpart(tx, me, session, "Saat değişikliği isteği", change)
+        return listOf(session.id)
+    }
+
+    fun respondReschedule(me: User, id: UUID, body: RescheduleRespondRequest): SessionView {
+        val accept = body.accept ?: throw badRequest("invalid_body", "accept alanı gerekli")
+        val seen = body.startsAt ?: throw badRequest("invalid_start", "Başlangıç zamanı gerekli")
+        loadForParty(me, id)
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val session = lockSession(tx, id)
+            if (!hasOpenProposal(session)) throw conflict("not_pending", "Bekleyen bir saat değişikliği yok")
+            val proposedBy = session.proposedBy!!
+            if (proposedBy == me.id) throw forbidden("Kendi gönderdiğiniz isteği yanıtlayamazsınız")
+            val start = session.proposedStartsAt!!
+            if (!seen.isEqual(start)) throw timeChanged()
+            if (accept) {
+                lockParticipants(tx, session)
+                val end = start.plus(Duration.between(session.startsAt, session.endsAt))
+                requireFree(tx, session, start, end, ignore = listOf(id))
+                updateTime(tx, id, start, end)
+                if (session.seriesId != null) {
+                    tx.update(SESSIONS).set(SESSIONS.IS_EXCEPTION, true).where(SESSIONS.ID.eq(id)).execute()
+                }
+                credits.allocate(tx, relationshipIdsOf(tx, listOf(id)), me.id)
+            } else {
+                clearProposal(tx, id)
+            }
+            NotificationService.enqueue(
+                tx, proposedBy,
+                if (accept) "Saat değişikliği kabul edildi" else "Saat değişikliği reddedildi",
+                "${me.displayName} · ${NotificationService.dayTime(if (accept) start else session.startsAt)}", sessionId = id,
+            )
+        }
+        return byIds(me, listOf(id)).single()
+    }
+
+    fun withdrawReschedule(me: User, id: UUID): SessionView {
+        loadForParty(me, id)
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val session = lockSession(tx, id)
+            if (!hasOpenProposal(session)) throw conflict("not_pending", "Bekleyen bir saat değişikliği yok")
+            if (session.proposedBy != me.id) throw forbidden("Sadece isteği gönderen geri çekebilir")
+            clearProposal(tx, id)
+        }
+        return byIds(me, listOf(id)).single()
+    }
+
+    /** Eski ya da önerilen saat geçtiyse teklif kendiliğinden düşer. */
+    private fun hasOpenProposal(s: SessionsRecord): Boolean =
+        s.status == SessionStatus.SCHEDULED && s.proposedStartsAt != null && isFuture(s.startsAt) && isFuture(s.proposedStartsAt)
+
+    private fun isFuture(time: OffsetDateTime) = time.toInstant().isAfter(clock.instant())
+
+    private fun timeChanged() = conflict("time_changed", "Dersin saati bu arada değişti. Ekranı yenileyip tekrar bakın.")
+
+    private fun lockSession(tx: DSLContext, id: UUID): SessionsRecord =
+        tx.selectFrom(SESSIONS).where(SESSIONS.ID.eq(id)).forUpdate().fetchSingle()
+
+    private fun studentIds(tx: DSLContext, sessionId: UUID): List<UUID> =
+        tx.select(SESSION_PARTICIPANTS.STUDENT_ID).from(SESSION_PARTICIPANTS)
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
+            .fetch { it.value1() }
+
+    private fun lockParticipants(tx: DSLContext, session: SessionsRecord) =
+        lockUsers(tx, session.trainerId, *studentIds(tx, session.id).toTypedArray())
+
+    private fun requireFree(tx: DSLContext, session: SessionsRecord, start: OffsetDateTime, end: OffsetDateTime, ignore: List<UUID>) {
+        if (isTrainerBusy(tx, session.trainerId, start, end, ignore)) {
+            throw conflict("trainer_busy", "Hocanın ${format(start)} saatinde başka bir dersi var")
+        }
+        if (studentIds(tx, session.id).any { isStudentBusy(tx, it, start, end, ignore) }) {
+            throw conflict("student_busy", "Öğrencinin ${format(start)} saatinde başka bir dersi var")
+        }
+    }
+
+    /** Dersi taşır, bekleyen teklifi siler; hatırlatma yeni saate göre yeniden gider. */
+    private fun updateTime(tx: DSLContext, id: UUID, start: OffsetDateTime, end: OffsetDateTime) {
+        tx.update(SESSIONS)
+            .set(SESSIONS.STARTS_AT, start)
+            .set(SESSIONS.ENDS_AT, end)
+            .setNull(SESSIONS.REMINDER_SENT_AT)
+            .setNull(SESSIONS.PROPOSED_STARTS_AT)
+            .setNull(SESSIONS.PROPOSED_BY)
+            .set(SESSIONS.UPDATED_AT, OffsetDateTime.now(clock))
+            .where(SESSIONS.ID.eq(id))
+            .execute()
+    }
+
+    private fun clearProposal(tx: DSLContext, id: UUID) {
+        tx.update(SESSIONS)
+            .setNull(SESSIONS.PROPOSED_STARTS_AT)
+            .setNull(SESSIONS.PROPOSED_BY)
+            .set(SESSIONS.UPDATED_AT, OffsetDateTime.now(clock))
+            .where(SESSIONS.ID.eq(id))
+            .execute()
+    }
+
+    private fun notifyCounterpart(tx: DSLContext, me: User, session: SessionsRecord, title: String, detail: String) {
+        val others = if (me.id == session.trainerId) studentIds(tx, session.id) else listOf(session.trainerId)
+        others.forEach { NotificationService.enqueue(tx, it, title, "${me.displayName} · $detail", sessionId = session.id) }
+    }
+
     fun cancel(me: User, id: UUID, body: CancelSessionRequest): List<SessionView> {
         val scope = body.scope ?: "this"
         if (scope != "this" && scope != "following") {
@@ -349,7 +560,7 @@ class SessionService(
                         .execute()
                     tx.select(SESSIONS.ID).from(SESSIONS)
                         .where(SESSIONS.SERIES_ID.eq(seriesId))
-                        .and(SESSIONS.STARTS_AT.ge(session.startsAt))
+                        .and(SESSIONS.ORIGINAL_STARTS_AT.ge(session.originalStartsAt ?: session.startsAt))
                         .and(SESSIONS.STATUS.`in`(SessionStatus.OCCUPYING))
                         .fetch(SESSIONS.ID)
                 }
@@ -575,23 +786,29 @@ class SessionService(
             .execute()
     }
 
-    private fun isTrainerBusy(tx: DSLContext, trainerId: UUID, start: OffsetDateTime, end: OffsetDateTime) =
+    private fun isTrainerBusy(
+        tx: DSLContext, trainerId: UUID, start: OffsetDateTime, end: OffsetDateTime, ignore: List<UUID> = emptyList(),
+    ) =
         tx.fetchExists(
             DSL.selectOne().from(SESSIONS)
                 .where(SESSIONS.TRAINER_ID.eq(trainerId))
                 .and(SESSIONS.STATUS.`in`(SessionStatus.OCCUPYING))
                 .and(SESSIONS.STARTS_AT.lt(end))
-                .and(SESSIONS.ENDS_AT.gt(start)),
+                .and(SESSIONS.ENDS_AT.gt(start))
+                .and(SESSIONS.ID.notIn(ignore)),
         )
 
-    private fun isStudentBusy(tx: DSLContext, studentId: UUID, start: OffsetDateTime, end: OffsetDateTime) =
+    private fun isStudentBusy(
+        tx: DSLContext, studentId: UUID, start: OffsetDateTime, end: OffsetDateTime, ignore: List<UUID> = emptyList(),
+    ) =
         tx.fetchExists(
             DSL.selectOne().from(SESSIONS)
                 .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
                 .where(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId))
                 .and(SESSIONS.STATUS.`in`(SessionStatus.OCCUPYING))
                 .and(SESSIONS.STARTS_AT.lt(end))
-                .and(SESSIONS.ENDS_AT.gt(start)),
+                .and(SESSIONS.ENDS_AT.gt(start))
+                .and(SESSIONS.ID.notIn(ignore)),
         )
 
     private fun relationshipIdsOf(tx: DSLContext, sessionIds: List<UUID>): List<UUID?> =
@@ -726,6 +943,14 @@ class SessionService(
                 lateCancelBurnsCredit = !isTrainer && s.status == SessionStatus.SCHEDULED &&
                     creditState == "reserved" && !started && credits.isLateCancel(policy, s.startsAt),
                 canMarkAttendance = isTrainer && started && s.status in ATTENDANCE_STATUSES,
+                proposedStartsAt = s.proposedStartsAt?.takeIf { hasOpenProposal(s) }?.atZoneSameInstant(zone)?.toOffsetDateTime(),
+                proposedEndsAt = s.proposedStartsAt?.takeIf { hasOpenProposal(s) }
+                    ?.plus(Duration.between(s.startsAt, s.endsAt))?.atZoneSameInstant(zone)?.toOffsetDateTime(),
+                proposedByMe = hasOpenProposal(s) && s.proposedBy == me.id,
+                canReschedule = s.status in SessionStatus.OCCUPYING && !started &&
+                    !(hasOpenProposal(s) && s.proposedBy != me.id) &&
+                    (s.status == SessionStatus.REQUESTED || isTrainer || !credits.isLateCancel(policy, s.startsAt)),
+                canRespondReschedule = hasOpenProposal(s) && s.proposedBy != me.id,
             )
         }
     }
