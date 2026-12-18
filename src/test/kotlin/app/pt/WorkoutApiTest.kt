@@ -52,7 +52,7 @@ class WorkoutApiTest {
                     "name" to "Pull Day",
                     "exercises" to listOf(
                         mapOf("exerciseId" to exerciseId(trainer, "Biceps Curl"), "sets" to 3, "targetReps" to 10, "targetWeightKg" to 10),
-                        mapOf("exerciseId" to exerciseId(trainer, "Crunch"), "sets" to 2, "targetSeconds" to 30),
+                        mapOf("exerciseId" to exerciseId(trainer, "Plank"), "sets" to 2, "targetSeconds" to 30),
                     ),
                 ),
                 mapOf("name" to "Push Day", "exercises" to emptyList<Any>()),
@@ -82,6 +82,10 @@ class WorkoutApiTest {
         val general = t.get("/api/exercises", p.trainer).body
         assertTrue(general.size() >= 20)
         assertTrue(general.any { it["name"].asText() == "Plank" && it["measureType"].asText() == "time" })
+        assertEquals("reps", general.single { it["name"].asText() == "Crunch" }["measureType"].asText())
+        fun takesWeight(name: String) = general.single { it["name"].asText() == name }["takesWeight"].asBoolean()
+        assertTrue(takesWeight("Barfiks") && takesWeight("Plank") && takesWeight("Squat"))
+        assertTrue(!takesWeight("Koşu Bandı") && !takesWeight("Bodyweight Squat"))
 
         val created = t.post("/api/exercises", p.trainer, mapOf("name" to "Sandbag Carry", "measureType" to "weight_reps"))
         assertEquals(201, created.status)
@@ -165,13 +169,13 @@ class WorkoutApiTest {
         assertEquals(200, attached.status, attached.body.toString())
         val workout = attached.body["workout"]
         assertEquals("Pull Day", workout["name"].asText())
-        assertEquals(listOf("Biceps Curl", "Crunch"), workout["exercises"].map { it["exercise"]["name"].asText() })
+        assertEquals(listOf("Biceps Curl", "Plank"), workout["exercises"].map { it["exercise"]["name"].asText() })
 
         // Takvimde antrenman adı görünür.
         assertEquals("Pull Day", t.get("/api/sessions/$sessionId", p.student).body["workoutName"].asText())
 
         val curl = workout["exercises"][0]["id"].asText()
-        val crunch = workout["exercises"][1]["id"].asText()
+        val plank = workout["exercises"][1]["id"].asText()
         val base = "/api/sessions/$sessionId/workout/exercises"
 
         assertEquals(200, t.put("$base/$curl/sets/1", p.student, mapOf("weightKg" to 10, "reps" to 10)).status)
@@ -184,8 +188,8 @@ class WorkoutApiTest {
         assertEquals(9, curlSets[1]["reps"].asInt())
 
         // Süreli egzersiz saniye ister.
-        assertEquals("seconds_required", t.put("$base/$crunch/sets/1", p.student, mapOf("reps" to 10)).body["error"]["code"].asText())
-        assertEquals(200, t.put("$base/$crunch/sets/1", p.student, mapOf("seconds" to 30)).status)
+        assertEquals("seconds_required", t.put("$base/$plank/sets/1", p.student, mapOf("reps" to 10)).body["error"]["code"].asText())
+        assertEquals(200, t.put("$base/$plank/sets/1", p.student, mapOf("seconds" to 30)).status)
 
         // Hedeften fazla set girilebilir (ör. 4. set).
         assertEquals(200, t.put("$base/$curl/sets/4", p.student, mapOf("weightKg" to 8, "reps" to 12)).status)
@@ -234,7 +238,7 @@ class WorkoutApiTest {
         val w2 = t.put("/api/sessions/$second/workout", p.trainer, mapOf("programDayId" to dayId)).body["workout"]
         val previous = w2["exercises"][0]["previous"]
         assertEquals(listOf(10, 9), previous["sets"].map { it["reps"].asInt() })
-        // Crunch için önceki kayıt yok.
+        // Plank için önceki kayıt yok.
         assertTrue(w2["exercises"][1]["previous"].isNull)
         // İlk derste "önceki" yok (ondan önce ders yok).
         assertTrue(t.get("/api/sessions/$first/workout", p.student).body["workout"]["exercises"][0]["previous"].isNull)
@@ -266,6 +270,27 @@ class WorkoutApiTest {
         assertEquals(0, BigDecimal("12.5").compareTo(curl["first"].decimalValue()))
         assertEquals(0, BigDecimal("15").compareTo(curl["last"].decimalValue()))
         assertEquals(3, progress.body["recentWorkouts"].size())
+
+        val history = t.get("/api/relationships/${p.relId}/progress/history?weeks=12", p.student)
+        assertEquals(200, history.status, history.body.toString())
+        assertEquals(3, history.body["workouts"].size())
+        val points = history.body["exercises"].single { it["name"].asText() == "Biceps Curl" }["sessions"]
+        assertEquals(listOf(10.0, 12.5, 15.0), points.map { it["maxWeightKg"].asDouble() })
+        // 15 kg × 10 ve × 8: hacim 270, Epley 15 × (1 + 10/30) = 20.
+        assertEquals(270.0, points[2]["volumeKg"].asDouble())
+        assertEquals(20.0, points[2]["est1RmKg"].asDouble())
+        assertEquals(18, points[2]["totalReps"].asInt())
+        assertEquals(2, points[2]["sets"].size())
+        assertEquals(400, t.get("/api/relationships/${p.relId}/progress/history?weeks=0", p.student).status)
+
+        // Hazır etiketleri iki taraf da görür; hocanın kendi etiketi sadece hocaya döner.
+        val tagId = t.post("/api/tags", p.trainer, mapOf("name" to "Kol günü")).body["id"].asText()
+        t.put("/api/exercises/${exerciseId(p.trainer, "Biceps Curl")}/tags", p.trainer, mapOf("tagIds" to listOf(tagId)))
+        fun curlTags(email: String) = t.get("/api/relationships/${p.relId}/progress/history", email)
+            .body["exercises"].single { it["name"].asText() == "Biceps Curl" }["tags"].map { it["name"].asText() }
+        assertTrue("Kol" in curlTags(p.student))
+        assertTrue("Kol günü" !in curlTags(p.student))
+        assertTrue("Kol günü" in curlTags(p.trainer))
 
         assertEquals(400, t.get("/api/relationships/${p.relId}/progress?window=0", p.trainer).status)
         t.post("/api/relationships/${p.relId}/end", p.student)
@@ -362,7 +387,7 @@ class WorkoutApiTest {
         val sessionId = scheduledSession(p)
         val base = "/api/sessions/$sessionId/workout"
         val curl = exerciseId(p.trainer, "Biceps Curl")
-        val crunch = exerciseId(p.trainer, "Crunch")
+        val plank = exerciseId(p.trainer, "Plank")
 
         // Antrenman yokken egzersiz eklenemez; boş antrenman başlatılır.
         assertEquals(404, t.post("$base/exercises", p.trainer, mapOf("exerciseId" to curl, "sets" to 3)).status)
@@ -377,10 +402,10 @@ class WorkoutApiTest {
         assertEquals(400, t.post("$base/exercises", p.trainer, mapOf("exerciseId" to curl, "sets" to 0)).status)
 
         t.post("$base/exercises", p.trainer, mapOf("exerciseId" to curl, "sets" to 3, "targetReps" to 10, "targetWeightKg" to 12.5))
-        val added = t.post("$base/exercises", p.trainer, mapOf("exerciseId" to crunch, "sets" to 2, "targetSeconds" to 30)).body["workout"]
-        assertEquals(listOf("Biceps Curl", "Crunch"), added["exercises"].map { it["exercise"]["name"].asText() })
+        val added = t.post("$base/exercises", p.trainer, mapOf("exerciseId" to plank, "sets" to 2, "targetSeconds" to 30)).body["workout"]
+        assertEquals(listOf("Biceps Curl", "Plank"), added["exercises"].map { it["exercise"]["name"].asText() })
         val curlRow = added["exercises"][0]["id"].asText()
-        val crunchRow = added["exercises"][1]["id"].asText()
+        val plankRow = added["exercises"][1]["id"].asText()
 
         // Hedef değişir.
         val updated = t.put("$base/exercises/$curlRow", p.trainer, mapOf("sets" to 4, "targetReps" to 8, "targetWeightKg" to 15)).body["workout"]
@@ -388,11 +413,11 @@ class WorkoutApiTest {
         assertEquals(8, updated["exercises"][0]["targetReps"].asInt())
 
         // Sıra değişir; uçtaki egzersiz yukarı taşınınca bir şey olmaz.
-        val moved = t.post("$base/exercises/$crunchRow/move", p.trainer, mapOf("direction" to "up")).body["workout"]
-        assertEquals(listOf("Crunch", "Biceps Curl"), moved["exercises"].map { it["exercise"]["name"].asText() })
-        val same = t.post("$base/exercises/$crunchRow/move", p.trainer, mapOf("direction" to "up")).body["workout"]
-        assertEquals(listOf("Crunch", "Biceps Curl"), same["exercises"].map { it["exercise"]["name"].asText() })
-        assertEquals(400, t.post("$base/exercises/$crunchRow/move", p.trainer, mapOf("direction" to "left")).status)
+        val moved = t.post("$base/exercises/$plankRow/move", p.trainer, mapOf("direction" to "up")).body["workout"]
+        assertEquals(listOf("Plank", "Biceps Curl"), moved["exercises"].map { it["exercise"]["name"].asText() })
+        val same = t.post("$base/exercises/$plankRow/move", p.trainer, mapOf("direction" to "up")).body["workout"]
+        assertEquals(listOf("Plank", "Biceps Curl"), same["exercises"].map { it["exercise"]["name"].asText() })
+        assertEquals(400, t.post("$base/exercises/$plankRow/move", p.trainer, mapOf("direction" to "left")).status)
 
         // Set girildikten sonra da eklenebilir; seti girilmiş egzersiz çıkarılamaz, girilmemiş çıkarılır.
         assertEquals(200, t.put("$base/exercises/$curlRow/sets/1", p.student, mapOf("weightKg" to 15, "reps" to 8)).status)
@@ -400,7 +425,7 @@ class WorkoutApiTest {
         assertEquals(false, afterLog["canEditPlan"].asBoolean())
         assertEquals(true, afterLog["canEditExercises"].asBoolean())
         assertEquals("has_logged_sets", t.delete("$base/exercises/$curlRow", p.trainer).body["error"]["code"].asText())
-        val removed = t.delete("$base/exercises/$crunchRow", p.trainer)
+        val removed = t.delete("$base/exercises/$plankRow", p.trainer)
         assertEquals(200, removed.status, removed.body.toString())
         assertEquals(listOf("Biceps Curl"), removed.body["workout"]["exercises"].map { it["exercise"]["name"].asText() })
         assertEquals(1, removed.body["workout"]["exercises"][0]["position"].asInt())

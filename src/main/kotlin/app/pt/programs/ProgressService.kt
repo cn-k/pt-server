@@ -1,8 +1,15 @@
 package app.pt.programs
 
+import app.pt.sessions.SessionRules
+import java.time.LocalDate
+import java.time.Clock
+import org.jooq.impl.DSL
+import org.jooq.Condition
 import app.pt.api.badRequest
 import app.pt.api.forbidden
 import app.pt.db.generated.Tables.EXERCISES
+import app.pt.db.generated.Tables.TAGS
+import app.pt.db.generated.Tables.EXERCISE_TAGS
 import app.pt.db.generated.Tables.LOGGED_SETS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
@@ -56,20 +63,109 @@ data class TrainingProgress(
     val recentWorkouts: List<WorkoutVolume>,
 )
 
+data class SetEntry(val weightKg: BigDecimal?, val reps: Int?, val seconds: Int?)
+
+/** Bir egzersizin tek antrenmandaki değerleri. Yeni bir hesaplama yöntemi buraya alan olarak eklenir. */
+data class ExerciseSessionPoint(
+    val sessionId: UUID,
+    val startsAt: OffsetDateTime,
+    val maxWeightKg: BigDecimal,
+    /** Epley ile tahmini tek tekrar maksimumu. */
+    val est1RmKg: BigDecimal,
+    val volumeKg: BigDecimal,
+    val maxReps: Int,
+    val totalReps: Int,
+    val maxSeconds: Int,
+    val totalSeconds: Int,
+    val sets: List<SetEntry>,
+)
+
+/** Grup görünümü için etiket. Hazır etiketler herkese, hocanın kendi etiket ve bağları sadece ona döner. */
+data class ProgressTag(val id: UUID, val name: String, val category: String?)
+
+data class ExerciseSeries(
+    val exerciseId: UUID,
+    val name: String,
+    val measureType: String,
+    /** Eskiden yeniye. */
+    val sessions: List<ExerciseSessionPoint>,
+    val tags: List<ProgressTag>,
+)
+
+data class ProgressHistory(
+    val weeks: Int,
+    /** Dönemin ilk günü (pazartesi). */
+    val from: LocalDate,
+    /** Eskiden yeniye. */
+    val workouts: List<WorkoutVolume>,
+    val exercises: List<ExerciseSeries>,
+)
+
 /** Derslerde girilen setlerden antrenman gelişimi. Bağlantının iki tarafı da görür. */
 class ProgressService(
     private val dsl: DSLContext,
     private val relationships: RelationshipService,
+    private val clock: Clock,
 ) {
-    fun progress(me: User, relationshipId: UUID, window: Int?): TrainingProgress {
-        val rel = relationships.requireParty(me, relationshipId)
-        // Antrenman verisinde olduğu gibi: bağlantı bitince hoca göremez, öğrenci görür.
-        if (rel.trainerId == me.id && rel.status != RelationshipStatus.ACTIVE) throw forbidden()
-        val n = window ?: DEFAULT_WINDOW
-        if (n !in 1..MAX_WINDOW) throw badRequest("invalid_window", "Antrenman sayısı 1 ile $MAX_WINDOW arasında olmalı")
+    /** Son `weeks` takvim haftasının (bu hafta dahil) antrenmanları ve egzersiz bazında seyri. */
+    fun history(me: User, relationshipId: UUID, weeks: Int?): ProgressHistory {
+        requireViewer(me, relationshipId)
+        val n = weeks ?: DEFAULT_WEEKS
+        if (n !in 1..MAX_WEEKS) throw badRequest("invalid_weeks", "Hafta sayısı 1 ile $MAX_WEEKS arasında olmalı")
+        val today = clock.instant().atZone(SessionRules.ZONE).toLocalDate()
+        val from = today.minusDays(today.dayOfWeek.value - 1L).minusWeeks(n - 1L)
+        val since = from.atStartOfDay(SessionRules.ZONE).toOffsetDateTime()
+        val rows = setRows(completedWithSets(relationshipId, SESSIONS.STARTS_AT.ge(since), limit = MAX_HISTORY_WORKOUTS))
+        val tags = tagsFor(me, rows.map { it.exerciseId }.distinct())
+        val exercises = rows.groupBy { it.exerciseId }
+            .map { (exerciseId, sets) ->
+                val points = sets.groupBy { it.sessionId }.values.map { point(it) }.sortedBy { it.startsAt }
+                ExerciseSeries(
+                    exerciseId, sets.first().exerciseName, sets.first().measureType, points, tags[exerciseId].orEmpty(),
+                )
+            }
+            .sortedWith(compareByDescending<ExerciseSeries> { it.sessions.size }.thenBy { it.name })
+        return ProgressHistory(n, from, volumes(rows).reversed(), exercises)
+    }
 
-        // Setleri girilmiş, yapılmış dersler; en yeniden eskiye.
-        val sessionIds = dsl.selectDistinct(SESSIONS.ID, SESSIONS.STARTS_AT)
+    private fun tagsFor(me: User, exerciseIds: List<UUID>): Map<UUID, List<ProgressTag>> =
+        if (exerciseIds.isEmpty()) emptyMap() else dsl
+            .selectDistinct(EXERCISE_TAGS.EXERCISE_ID, TAGS.ID, TAGS.NAME, TAGS.CATEGORY, TAGS.POSITION)
+            .from(EXERCISE_TAGS)
+            .join(TAGS).on(TAGS.ID.eq(EXERCISE_TAGS.TAG_ID))
+            .where(EXERCISE_TAGS.EXERCISE_ID.`in`(exerciseIds))
+            .and(EXERCISE_TAGS.OWNER_ID.isNull.or(EXERCISE_TAGS.OWNER_ID.eq(me.id)))
+            .orderBy(TAGS.POSITION, TAGS.NAME)
+            .fetch()
+            .groupBy({ it.get(EXERCISE_TAGS.EXERCISE_ID)!! }, {
+                ProgressTag(it.get(TAGS.ID)!!, it.get(TAGS.NAME)!!, it.get(TAGS.CATEGORY))
+            })
+
+    private fun point(sets: List<SetRow>): ExerciseSessionPoint {
+        val ordered = sets.sortedBy { it.setIndex }
+        return ExerciseSessionPoint(
+            sessionId = sets.first().sessionId,
+            startsAt = sets.first().startsAt.atZoneSameInstant(SessionRules.ZONE).toOffsetDateTime(),
+            maxWeightKg = sets.maxOf { it.weightKg ?: BigDecimal.ZERO }.scaled(),
+            est1RmKg = sets.maxOf { it.est1Rm() }.scaled(),
+            volumeKg = sets.sumOf { it.volume() }.scaled(),
+            maxReps = sets.maxOf { it.reps ?: 0 },
+            totalReps = sets.sumOf { it.reps ?: 0 },
+            maxSeconds = sets.maxOf { it.seconds ?: 0 },
+            totalSeconds = sets.sumOf { it.seconds ?: 0 },
+            sets = ordered.map { SetEntry(it.weightKg, it.reps, it.seconds) },
+        )
+    }
+
+    /** Antrenman verisinde olduğu gibi: bağlantı bitince hoca göremez, öğrenci görür. */
+    private fun requireViewer(me: User, relationshipId: UUID) {
+        val rel = relationships.requireParty(me, relationshipId)
+        if (rel.trainerId == me.id && rel.status != RelationshipStatus.ACTIVE) throw forbidden()
+    }
+
+    /** Setleri girilmiş, yapılmış dersler; en yeniden eskiye. */
+    private fun completedWithSets(relationshipId: UUID, filter: Condition, limit: Int): List<UUID> =
+        dsl.selectDistinct(SESSIONS.ID, SESSIONS.STARTS_AT)
             .from(SESSIONS)
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .join(SESSION_WORKOUTS).on(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID))
@@ -77,14 +173,16 @@ class ProgressService(
             .join(LOGGED_SETS).on(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(SESSION_WORKOUT_EXERCISES.ID))
             .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
             .and(SESSIONS.STATUS.eq(SessionStatus.COMPLETED))
+            .and(filter)
             .orderBy(SESSIONS.STARTS_AT.desc())
-            .limit(maxOf(2 * n, CHART_WORKOUTS))
+            .limit(limit)
             .fetch(SESSIONS.ID)
 
-        val rows = if (sessionIds.isEmpty()) emptyList() else dsl.select(
+    private fun setRows(sessionIds: List<UUID>): List<SetRow> =
+        if (sessionIds.isEmpty()) emptyList() else dsl.select(
             SESSIONS.ID, SESSIONS.STARTS_AT, SESSION_WORKOUTS.NAME,
             EXERCISES.ID, EXERCISES.NAME, EXERCISES.MEASURE_TYPE,
-            LOGGED_SETS.WEIGHT_KG, LOGGED_SETS.REPS, LOGGED_SETS.SECONDS,
+            LOGGED_SETS.WEIGHT_KG, LOGGED_SETS.REPS, LOGGED_SETS.SECONDS, LOGGED_SETS.SET_INDEX,
         )
             .from(SESSIONS)
             .join(SESSION_WORKOUTS).on(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID))
@@ -104,16 +202,26 @@ class ProgressService(
                     weightKg = it.get(LOGGED_SETS.WEIGHT_KG),
                     reps = it.get(LOGGED_SETS.REPS),
                     seconds = it.get(LOGGED_SETS.SECONDS),
+                    setIndex = it.get(LOGGED_SETS.SET_INDEX).toInt(),
                 )
             }
 
-        // Antrenmanlar, en yeniden eskiye.
-        val workouts = rows.groupBy { it.sessionId }.values
+    /** Antrenmanlar, en yeniden eskiye. */
+    private fun volumes(rows: List<SetRow>): List<WorkoutVolume> =
+        rows.groupBy { it.sessionId }.values
             .map { sets ->
                 val head = sets.first()
                 WorkoutVolume(head.sessionId, head.startsAt, head.workoutName, sets.sumOf { it.volume() }.scaled(), sets.size)
             }
             .sortedByDescending { it.startsAt }
+
+    fun progress(me: User, relationshipId: UUID, window: Int?): TrainingProgress {
+        requireViewer(me, relationshipId)
+        val n = window ?: DEFAULT_WINDOW
+        if (n !in 1..MAX_WINDOW) throw badRequest("invalid_window", "Antrenman sayısı 1 ile $MAX_WINDOW arasında olmalı")
+
+        val rows = setRows(completedWithSets(relationshipId, DSL.noCondition(), limit = maxOf(2 * n, CHART_WORKOUTS)))
+        val workouts = volumes(rows)
 
         val recent = workouts.take(n)
         val previous = workouts.drop(n).take(n)
@@ -163,6 +271,7 @@ class ProgressService(
         val weightKg: BigDecimal?,
         val reps: Int?,
         val seconds: Int?,
+        val setIndex: Int,
     ) {
         fun volume(): BigDecimal =
             if (measureType == MeasureType.WEIGHT_REPS && weightKg != null && reps != null) weightKg * BigDecimal(reps) else BigDecimal.ZERO
@@ -189,5 +298,8 @@ class ProgressService(
         const val DEFAULT_WINDOW = 4
         const val MAX_WINDOW = 20
         const val CHART_WORKOUTS = 12
+        const val DEFAULT_WEEKS = 12
+        const val MAX_WEEKS = 52
+        private const val MAX_HISTORY_WORKOUTS = 400
     }
 }

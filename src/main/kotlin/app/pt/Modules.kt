@@ -46,7 +46,7 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { WorkoutService(get()) }
     single { MeasurementService(get(), get(), get()) }
     single { ParqService(get(), get(), get()) }
-    single { ProgressService(get(), get()) }
+    single { ProgressService(get(), get(), get()) }
     single { AvailabilityService(get(), get(), get()) }
     single { AccountService(get(), get()) }
     single<PushSender> { ExpoPushSender(config.expoAccessToken) }

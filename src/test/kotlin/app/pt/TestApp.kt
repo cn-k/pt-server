@@ -91,7 +91,7 @@ class TestApp : AutoCloseable {
             ProgramService(database.dsl), WorkoutService(database.dsl), credits,
             MeasurementService(database.dsl, relationships, clock),
             ParqService(database.dsl, relationships, clock),
-            ProgressService(database.dsl, relationships),
+            ProgressService(database.dsl, relationships, clock),
             AvailabilityService(database.dsl, relationships, clock),
             AccountService(database.dsl, relationships),
             notifications,

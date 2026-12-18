@@ -36,6 +36,8 @@ data class ExerciseView(
     val tagIds: List<UUID> = emptyList(),
     /** Bunlardan hazır gelenler; kaldırılamaz. */
     val fixedTagIds: List<UUID> = emptyList(),
+    /** Set girerken ağırlık alanı var mı; tekrar ve sürelide isteğe bağlı ek ağırlık. */
+    val takesWeight: Boolean = true,
 )
 
 data class CreateExerciseRequest(
@@ -383,7 +385,10 @@ class ProgramService(private val dsl: DSLContext) {
     }
 }
 
-fun ExercisesRecord.toView() = ExerciseView(id, name, muscleGroup, measureType, custom = ownerId != null)
+fun ExercisesRecord.toView() = ExerciseView(
+    id, name, muscleGroup, measureType, custom = ownerId != null,
+    takesWeight = measureType == MeasureType.WEIGHT_REPS || takesWeight,
+)
 
 /** Hedef ve girilen değerler için ortak sınırlar. */
 fun validateTargets(sets: Int?, reps: Int?, weightKg: BigDecimal?, seconds: Int?) {

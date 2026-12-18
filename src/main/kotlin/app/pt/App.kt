@@ -207,6 +207,12 @@ class ApiServer(
         app.get("/api/relationships/{id}/history") { ctx ->
             ctx.json(sessions.history(ctx.user(), ctx.uuidParam("id")))
         }
+        app.get("/api/relationships/{id}/progress/history") { ctx ->
+            val weeks = ctx.queryParam("weeks")?.let {
+                it.toIntOrNull() ?: throw badRequest("invalid_weeks", "Hafta sayısı geçerli değil")
+            }
+            ctx.json(progress.history(ctx.user(), ctx.uuidParam("id"), weeks))
+        }
         app.get("/api/relationships/{id}/progress") { ctx ->
             val window = ctx.queryParam("window")?.let {
                 it.toIntOrNull() ?: throw badRequest("invalid_window", "Antrenman sayısı geçerli değil")
