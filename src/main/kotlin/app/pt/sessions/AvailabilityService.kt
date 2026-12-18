@@ -1,10 +1,15 @@
 package app.pt.sessions
 
 import app.pt.api.badRequest
+import app.pt.db.generated.Tables.AVAILABILITY_WEEKS
+import app.pt.db.generated.Tables.AVAILABILITY_WEEK_SLOTS
+import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.Tables.TRAINER_AVAILABILITY
 import app.pt.relationships.RelationshipService
 import app.pt.users.User
 import org.jooq.DSLContext
+import java.time.Clock
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -14,47 +19,135 @@ import java.util.UUID
 /** Bir çalışma aralığı. weekday: 1 = Pazartesi ... 7 = Pazar; saatler yerel (Europe/Istanbul), "HH:mm". */
 data class AvailabilitySlot(val weekday: Int?, val start: String?, val end: String?)
 
-data class AvailabilityView(val slots: List<AvailabilitySlot>)
+data class AvailabilityWeek(val weekStart: LocalDate, val slots: List<AvailabilitySlot>)
 
-data class UpdateAvailabilityRequest(val slots: List<AvailabilitySlot>?)
+data class AvailabilityView(
+    val slots: List<AvailabilitySlot>,
+    /** false ise saat sınırı yok; true ve slots boşsa her saat kapalı. */
+    val restricted: Boolean,
+    /** true ise slots istenen haftaya özel düzendir. */
+    val override: Boolean = false,
+    /** Bu haftadan itibaren özel düzeni olan haftalar. */
+    val weeks: List<AvailabilityWeek> = emptyList(),
+)
+
+/** week: verilirse (pazartesi) sadece o hafta değişir. restricted: verilmezse boş liste sınırı kaldırır. */
+data class UpdateAvailabilityRequest(
+    val slots: List<AvailabilitySlot>?,
+    val week: LocalDate? = null,
+    val restricted: Boolean? = null,
+)
 
 /**
- * Hocanın haftalık çalışma saatleri. Saat girilmemişse öğrenci her saate ders isteyebilir;
- * girilmişse öğrencinin isteği bu aralıklardan birinin içine tamamen sığmalı. Hoca kendisi her saate ders koyabilir.
+ * Hocanın çalışma saatleri: kalıcı haftalık düzen ve istenirse tek haftaya özel düzen. Sınır yoksa öğrenci her saate
+ * ders isteyebilir; varsa isteği o günün aralıklarından birine tamamen sığmalı. Hoca kendisi her saate ders koyabilir.
  */
-class AvailabilityService(private val dsl: DSLContext, private val relationships: RelationshipService) {
-    fun mine(me: User): AvailabilityView = AvailabilityView(load(dsl, me.id).map { it.toView() })
+class AvailabilityService(
+    private val dsl: DSLContext,
+    private val relationships: RelationshipService,
+    private val clock: Clock = Clock.systemUTC(),
+) {
+    fun mine(me: User, week: LocalDate? = null): AvailabilityView {
+        val special = week?.let { loadWeek(dsl, me.id, monday(it)) }
+        return if (special != null) {
+            AvailabilityView(special.map { it.toView() }, restricted = true, override = true, weeks = upcomingWeeks(me.id))
+        } else {
+            AvailabilityView(load(dsl, me.id).map { it.toView() }, restricted(dsl, me.id), weeks = upcomingWeeks(me.id))
+        }
+    }
 
-    /** Bütün aralıkları verilen listeyle değiştirir; boş liste saat sınırını kaldırır. */
+    /** Kalıcı düzeni ya da `week` verilirse o haftanın düzenini verilen listeyle değiştirir. */
     fun replace(me: User, body: UpdateAvailabilityRequest): AvailabilityView {
-        val slots = (body.slots ?: throw badRequest("invalid_body", "slots gerekli")).map { parse(it) }
-        if (slots.size > MAX_SLOTS) throw badRequest("too_many_slots", "En fazla $MAX_SLOTS çalışma aralığı girilebilir")
-        slots.groupBy { it.weekday }.values.forEach { day ->
+        val given = (body.slots ?: throw badRequest("invalid_body", "slots gerekli")).map { parse(it) }
+        if (given.size > MAX_SLOTS) throw badRequest("too_many_slots", "En fazla $MAX_SLOTS çalışma aralığı girilebilir")
+        given.groupBy { it.weekday }.values.forEach { day ->
             day.sortedBy { it.start }.zipWithNext().forEach { (a, b) ->
                 if (b.start < a.end) throw badRequest("overlapping_slots", "Aynı gündeki çalışma aralıkları çakışamaz")
             }
         }
+        val slots = merge(given)
+        val week = body.week?.let { editableWeek(it) }
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
-            tx.deleteFrom(TRAINER_AVAILABILITY).where(TRAINER_AVAILABILITY.TRAINER_ID.eq(me.id)).execute()
-            slots.forEach { s ->
-                tx.insertInto(TRAINER_AVAILABILITY)
-                    .set(TRAINER_AVAILABILITY.ID, UUID.randomUUID())
-                    .set(TRAINER_AVAILABILITY.TRAINER_ID, me.id)
-                    .set(TRAINER_AVAILABILITY.WEEKDAY, s.weekday.toShort())
-                    .set(TRAINER_AVAILABILITY.START_TIME, s.start)
-                    .set(TRAINER_AVAILABILITY.END_TIME, s.end)
-                    .execute()
-            }
+            if (week == null) replaceDefault(tx, me.id, slots, body.restricted ?: slots.isNotEmpty())
+            else replaceWeek(tx, me.id, week, slots)
         }
-        return mine(me)
+        return mine(me, week)
+    }
+
+    /** Haftaya özel düzeni siler; o hafta yine kalıcı düzen geçerli olur. */
+    fun resetWeek(me: User, week: LocalDate): AvailabilityView {
+        dsl.deleteFrom(AVAILABILITY_WEEKS)
+            .where(AVAILABILITY_WEEKS.TRAINER_ID.eq(me.id)).and(AVAILABILITY_WEEKS.WEEK_START.eq(editableWeek(week)))
+            .execute()
+        return mine(me, week)
     }
 
     /** Aktif bir bağlantıdaki hocanın çalışma saatleri; iki taraf da görebilir. */
     fun forRelationship(me: User, relationshipId: UUID): AvailabilityView {
-        val rel = relationships.requireActiveForParty(me, relationshipId)
-        return AvailabilityView(load(dsl, rel.trainerId).map { it.toView() })
+        val trainerId = relationships.requireActiveForParty(me, relationshipId).trainerId
+        return AvailabilityView(load(dsl, trainerId).map { it.toView() }, restricted(dsl, trainerId), weeks = upcomingWeeks(trainerId))
     }
+
+    private fun upcomingWeeks(trainerId: UUID): List<AvailabilityWeek> =
+        dsl.select(AVAILABILITY_WEEKS.WEEK_START).from(AVAILABILITY_WEEKS)
+            .where(AVAILABILITY_WEEKS.TRAINER_ID.eq(trainerId)).and(AVAILABILITY_WEEKS.WEEK_START.ge(thisWeek()))
+            .orderBy(AVAILABILITY_WEEKS.WEEK_START)
+            .fetch { it.value1()!! }
+            .map { week -> AvailabilityWeek(week, loadWeek(dsl, trainerId, week).orEmpty().map { it.toView() }) }
+
+    private fun replaceDefault(tx: DSLContext, trainerId: UUID, slots: List<Interval>, restricted: Boolean) {
+        tx.update(USERS).set(USERS.AVAILABILITY_RESTRICTED, restricted).where(USERS.ID.eq(trainerId)).execute()
+        tx.deleteFrom(TRAINER_AVAILABILITY).where(TRAINER_AVAILABILITY.TRAINER_ID.eq(trainerId)).execute()
+        if (!restricted) return
+        slots.forEach { s ->
+            tx.insertInto(TRAINER_AVAILABILITY)
+                .set(TRAINER_AVAILABILITY.ID, UUID.randomUUID())
+                .set(TRAINER_AVAILABILITY.TRAINER_ID, trainerId)
+                .set(TRAINER_AVAILABILITY.WEEKDAY, s.weekday.toShort())
+                .set(TRAINER_AVAILABILITY.START_TIME, s.start)
+                .set(TRAINER_AVAILABILITY.END_TIME, s.end)
+                .execute()
+        }
+    }
+
+    private fun replaceWeek(tx: DSLContext, trainerId: UUID, week: LocalDate, slots: List<Interval>) {
+        // Aynı haftayı aynı anda kaydeden iki istek sıraya girsin.
+        tx.select(USERS.ID).from(USERS).where(USERS.ID.eq(trainerId)).forUpdate().fetch()
+        tx.deleteFrom(AVAILABILITY_WEEKS)
+            .where(AVAILABILITY_WEEKS.TRAINER_ID.eq(trainerId)).and(AVAILABILITY_WEEKS.WEEK_START.eq(week))
+            .execute()
+        tx.insertInto(AVAILABILITY_WEEKS)
+            .set(AVAILABILITY_WEEKS.TRAINER_ID, trainerId)
+            .set(AVAILABILITY_WEEKS.WEEK_START, week)
+            .execute()
+        slots.forEach { s ->
+            tx.insertInto(AVAILABILITY_WEEK_SLOTS)
+                .set(AVAILABILITY_WEEK_SLOTS.TRAINER_ID, trainerId)
+                .set(AVAILABILITY_WEEK_SLOTS.WEEK_START, week)
+                .set(AVAILABILITY_WEEK_SLOTS.WEEKDAY, s.weekday.toShort())
+                .set(AVAILABILITY_WEEK_SLOTS.START_TIME, s.start)
+                .set(AVAILABILITY_WEEK_SLOTS.END_TIME, s.end)
+                .execute()
+        }
+    }
+
+    private fun thisWeek(): LocalDate = monday(clock.instant().atZone(SessionRules.ZONE).toLocalDate())
+
+    private fun editableWeek(week: LocalDate): LocalDate {
+        if (week != monday(week)) throw badRequest("invalid_week", "Hafta pazartesi günüyle belirtilmeli")
+        if (week.isBefore(thisWeek())) throw badRequest("invalid_week", "Geçmiş bir hafta değiştirilemez")
+        return week
+    }
+
+    /** Uç uca aralıkları birleştirir; yoksa ikisine yayılan bir ders "sığmıyor" sayılırdı. */
+    private fun merge(slots: List<Interval>): List<Interval> =
+        slots.sortedWith(compareBy({ it.weekday }, { it.start })).fold(mutableListOf()) { out, s ->
+            val last = out.lastOrNull()
+            if (last != null && last.weekday == s.weekday && last.end == s.start) out[out.lastIndex] = last.copy(end = s.end)
+            else out.add(s)
+            out
+        }
 
     private fun parse(s: AvailabilitySlot): Interval {
         val weekday = s.weekday?.takeIf { it in 1..7 } ?: throw badRequest("invalid_weekday", "Gün 1 (Pazartesi) ile 7 (Pazar) arasında olmalı")
@@ -79,7 +172,7 @@ class AvailabilityService(private val dsl: DSLContext, private val relationships
     }
 
     companion object {
-        private const val MAX_SLOTS = 28
+        private const val MAX_SLOTS = 200
         private val HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
         private val DAY_NAMES = listOf("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
 
@@ -89,13 +182,33 @@ class AvailabilityService(private val dsl: DSLContext, private val relationships
                 .orderBy(TRAINER_AVAILABILITY.WEEKDAY, TRAINER_AVAILABILITY.START_TIME)
                 .fetch { Interval(it.weekday.toInt(), it.startTime, it.endTime) }
 
+        fun monday(date: LocalDate): LocalDate = date.minusDays(date.dayOfWeek.value - 1L)
+
+        private fun restricted(dsl: DSLContext, trainerId: UUID): Boolean =
+            dsl.select(USERS.AVAILABILITY_RESTRICTED).from(USERS).where(USERS.ID.eq(trainerId))
+                .fetchOne(USERS.AVAILABILITY_RESTRICTED) == true
+
+        /** Haftaya özel düzen; o hafta için kayıt yoksa null. */
+        private fun loadWeek(dsl: DSLContext, trainerId: UUID, week: LocalDate): List<Interval>? {
+            val exists = dsl.fetchExists(
+                dsl.selectFrom(AVAILABILITY_WEEKS)
+                    .where(AVAILABILITY_WEEKS.TRAINER_ID.eq(trainerId)).and(AVAILABILITY_WEEKS.WEEK_START.eq(week)),
+            )
+            if (!exists) return null
+            return dsl.selectFrom(AVAILABILITY_WEEK_SLOTS)
+                .where(AVAILABILITY_WEEK_SLOTS.TRAINER_ID.eq(trainerId)).and(AVAILABILITY_WEEK_SLOTS.WEEK_START.eq(week))
+                .orderBy(AVAILABILITY_WEEK_SLOTS.WEEKDAY, AVAILABILITY_WEEK_SLOTS.START_TIME)
+                .fetch { Interval(it.weekday.toInt(), it.startTime, it.endTime) }
+        }
+
         /**
-         * Öğrencinin istediği ders hocanın çalışma saatlerine sığıyor mu? Hoca saat girmemişse her saat uygundur.
+         * Öğrencinin istediği ders hocanın çalışma saatlerine sığıyor mu? O haftaya özel düzen varsa o, yoksa kalıcı düzen uygulanır.
          * Sığmıyorsa kullanıcıya gösterilecek açıklamayı döner, sığıyorsa null.
          */
         fun violation(dsl: DSLContext, trainerId: UUID, localStart: ZonedDateTime, durationMinutes: Int): String? {
-            val intervals = load(dsl, trainerId)
-            if (intervals.isEmpty()) return null
+            val special = loadWeek(dsl, trainerId, monday(localStart.toLocalDate()))
+            if (special == null && !restricted(dsl, trainerId)) return null
+            val intervals = special ?: load(dsl, trainerId)
             val weekday = localStart.dayOfWeek.value
             val startMin = localStart.hour * 60 + localStart.minute
             val endMin = startMin + durationMinutes

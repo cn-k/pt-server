@@ -1,5 +1,6 @@
 package app.pt.users
 
+import app.pt.db.generated.Tables.AVAILABILITY_WEEKS
 import app.pt.db.generated.Tables.BODY_MEASUREMENTS
 import app.pt.db.generated.Tables.EXERCISE_TAGS
 import app.pt.db.generated.Tables.TAGS
@@ -30,6 +31,7 @@ class AccountService(private val dsl: DSLContext, private val relationships: Rel
             tx.deleteFrom(EXERCISE_TAGS).where(EXERCISE_TAGS.OWNER_ID.eq(me.id)).execute()
             tx.deleteFrom(TAGS).where(TAGS.OWNER_ID.eq(me.id)).execute()
             tx.deleteFrom(PARQ_RESPONSES).where(PARQ_RESPONSES.USER_ID.eq(me.id)).execute()
+            tx.deleteFrom(AVAILABILITY_WEEKS).where(AVAILABILITY_WEEKS.TRAINER_ID.eq(me.id)).execute()
             tx.deleteFrom(TRAINER_AVAILABILITY).where(TRAINER_AVAILABILITY.TRAINER_ID.eq(me.id)).execute()
             tx.deleteFrom(RELATIONSHIP_REQUEST_ATTEMPTS).where(RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID.eq(me.id)).execute()
             tx.deleteFrom(INVITES).where(INVITES.TRAINER_ID.eq(me.id)).and(INVITES.USED_AT.isNull).execute()

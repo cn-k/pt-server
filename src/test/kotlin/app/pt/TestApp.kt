@@ -92,7 +92,7 @@ class TestApp : AutoCloseable {
             MeasurementService(database.dsl, relationships, clock),
             ParqService(database.dsl, relationships, clock),
             ProgressService(database.dsl, relationships),
-            AvailabilityService(database.dsl, relationships),
+            AvailabilityService(database.dsl, relationships, clock),
             AccountService(database.dsl, relationships),
             notifications,
         ).create().start(0)

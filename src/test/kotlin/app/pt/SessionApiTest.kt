@@ -330,4 +330,47 @@ class SessionApiTest {
         assertEquals(0, t.put("/api/me/availability", trainer, mapOf("slots" to emptyList<Any>())).body["slots"].size())
         assertEquals(201, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(13))).status)
     }
+
+    @Test
+    fun `haftaya ozel duzen sadece o haftayi degistirir, kapali duzen her saati kapatir`() {
+        val trainer = "hafta-hoca@ornek.com"
+        val student = "hafta-ogrenci@ornek.com"
+        val code = t.createInvite(trainer).body["code"].asText()
+        val relId = t.post("/api/invites/accept", student, mapOf("code" to code)).body["id"].asText()
+        val monday = LocalDate.now(SessionRules.ZONE).plusWeeks(2).with(DayOfWeek.MONDAY)
+        fun request(date: LocalDate, hour: Int, minutes: Int = 60) = t.post(
+            "/api/sessions", student,
+            mapOf(
+                "relationshipId" to relId,
+                "startsAt" to date.atTime(hour, 0).atZone(SessionRules.ZONE).toOffsetDateTime().toString(),
+                "durationMinutes" to minutes,
+            ),
+        ).status
+        fun slot(start: String, end: String) = mapOf("weekday" to 1, "start" to start, "end" to end)
+
+        // Uç uca aralıklar birleşir: 10:00-12:00 arasına yayılan ders sığar.
+        val saved = t.put("/api/me/availability", trainer, mapOf("slots" to listOf(slot("10:00", "11:00"), slot("11:00", "12:00")), "restricted" to true))
+        assertEquals(1, saved.body["slots"].size())
+
+        val special = t.put("/api/me/availability", trainer, mapOf("slots" to listOf(slot("15:00", "18:00")), "week" to monday.toString()))
+        assertEquals(200, special.status, special.body.toString())
+        assertEquals(true, special.body["override"].asBoolean())
+        assertEquals(400, request(monday, 10))
+        assertEquals(201, request(monday, 15))
+        assertEquals(201, request(monday.plusWeeks(1), 10, 120))
+        assertEquals(400, request(monday.plusWeeks(1), 16))
+        assertEquals(1, t.get("/api/relationships/$relId/availability", student).body["weeks"].size())
+
+        val reset = t.delete("/api/me/availability/weeks/$monday", trainer)
+        assertEquals(false, reset.body["override"].asBoolean())
+        assertEquals(201, request(monday, 10))
+
+        // Sınır açıkken boş liste: her saat kapalı.
+        t.put("/api/me/availability", trainer, mapOf("slots" to emptyList<Any>(), "restricted" to true))
+        assertEquals(400, request(monday.plusWeeks(2), 10))
+
+        val body = mapOf("slots" to emptyList<Any>(), "week" to monday.plusDays(1).toString())
+        assertEquals(400, t.put("/api/me/availability", trainer, body).status)
+        assertEquals(400, t.put("/api/me/availability", trainer, body + ("week" to monday.minusWeeks(5).toString())).status)
+    }
 }

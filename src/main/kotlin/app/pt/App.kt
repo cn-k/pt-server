@@ -1,5 +1,6 @@
 package app.pt
 
+import java.time.LocalDate
 import app.pt.api.ApiException
 import app.pt.api.ErrorBody
 import app.pt.api.ErrorDetail
@@ -156,7 +157,12 @@ class ApiServer(
         app.get("/api/me/summary") { ctx ->
             ctx.json(credits.trainerSummary(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
         }
-        app.get("/api/me/availability") { ctx -> ctx.json(availability.mine(ctx.user())) }
+        app.get("/api/me/availability") { ctx ->
+            ctx.json(availability.mine(ctx.user(), ctx.queryParam("week")?.let { parseDate(it) }))
+        }
+        app.delete("/api/me/availability/weeks/{week}") { ctx ->
+            ctx.json(availability.resetWeek(ctx.user(), parseDate(ctx.pathParam("week"))))
+        }
         app.put("/api/me/availability") { ctx ->
             ctx.json(availability.replace(ctx.user(), ctx.body<UpdateAvailabilityRequest>()))
         }
@@ -361,4 +367,10 @@ private fun Context.timeQuery(name: String): OffsetDateTime? = queryParam(name)?
     } catch (e: DateTimeParseException) {
         throw badRequest("invalid_time", "$name ISO-8601 biçiminde olmalı (ör. 2026-01-05T00:00:00+03:00)")
     }
+}
+
+private fun parseDate(text: String): LocalDate = try {
+    LocalDate.parse(text)
+} catch (_: DateTimeParseException) {
+    throw badRequest("invalid_date", "Tarih YYYY-AA-GG biçiminde olmalı")
 }
