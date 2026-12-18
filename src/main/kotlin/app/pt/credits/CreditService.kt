@@ -15,6 +15,7 @@ import app.pt.db.generated.tables.records.PackagesRecord
 import app.pt.db.generated.tables.records.RelationshipsRecord
 import app.pt.sessions.SessionRules
 import app.pt.users.User
+import org.jooq.Condition
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
 import java.math.BigDecimal
@@ -113,6 +114,8 @@ data class PackageView(
     val createdAt: OffsetDateTime,
     val closedAt: OffsetDateTime?,
     val paid: Boolean,
+    /** Hakları tamamen kullanılmış pakette son hareketin günü; hakkı ya da ayrılmış dersi varsa null. */
+    val finishedOn: LocalDate?,
 )
 
 data class LedgerEntryView(
@@ -207,26 +210,7 @@ class CreditService(
             .groupBy(SESSIONS.STATUS)
             .fetchMap(SESSIONS.STATUS, DSL.count())
 
-        val history = dsl.select(PACKAGE_LEDGER.asterisk(), SESSIONS.STARTS_AT)
-            .from(PACKAGE_LEDGER)
-            .join(PACKAGES).on(PACKAGES.ID.eq(PACKAGE_LEDGER.PACKAGE_ID))
-            .leftJoin(SESSIONS).on(SESSIONS.ID.eq(PACKAGE_LEDGER.SESSION_ID))
-            .where(PACKAGES.RELATIONSHIP_ID.eq(rel.id))
-            .orderBy(PACKAGE_LEDGER.CREATED_AT.desc(), PACKAGE_LEDGER.ID)
-            .limit(HISTORY_LIMIT)
-            .fetch { r ->
-                val e = r.into(PACKAGE_LEDGER)
-                LedgerEntryView(
-                    id = e.id,
-                    packageId = e.packageId,
-                    kind = e.kind,
-                    amount = e.amount,
-                    note = e.note,
-                    sessionId = e.sessionId,
-                    sessionStartsAt = r.get(SESSIONS.STARTS_AT)?.atZoneSameInstant(zone)?.toOffsetDateTime(),
-                    createdAt = e.createdAt,
-                )
-            }
+        val history = ledgerViews(PACKAGES.RELATIONSHIP_ID.eq(rel.id), newestFirst = true, limit = HISTORY_LIMIT)
 
         return CreditSummary(
             relationshipId = rel.id,
@@ -302,6 +286,35 @@ class CreditService(
                 ?.sumOf { it.remaining }
         }.filterValues { it != null }.mapValues { it.value!! }
     }
+
+    /** Bir paketin tüm hak hareketleri, eskiden yeniye. */
+    fun packageHistory(me: User, packageId: UUID): List<LedgerEntryView> {
+        val pkg = dsl.selectFrom(PACKAGES).where(PACKAGES.ID.eq(packageId)).fetchOne() ?: throw notFound("Paket bulunamadı")
+        loadForParty(me, pkg.relationshipId)
+        return ledgerViews(PACKAGES.ID.eq(pkg.id), newestFirst = false, limit = Int.MAX_VALUE)
+    }
+
+    private fun ledgerViews(filter: Condition, newestFirst: Boolean, limit: Int): List<LedgerEntryView> =
+        dsl.select(PACKAGE_LEDGER.asterisk(), SESSIONS.STARTS_AT)
+            .from(PACKAGE_LEDGER)
+            .join(PACKAGES).on(PACKAGES.ID.eq(PACKAGE_LEDGER.PACKAGE_ID))
+            .leftJoin(SESSIONS).on(SESSIONS.ID.eq(PACKAGE_LEDGER.SESSION_ID))
+            .where(filter)
+            .orderBy(if (newestFirst) PACKAGE_LEDGER.CREATED_AT.desc() else PACKAGE_LEDGER.CREATED_AT.asc(), PACKAGE_LEDGER.ID)
+            .limit(limit)
+            .fetch { r ->
+                val e = r.into(PACKAGE_LEDGER)
+                LedgerEntryView(
+                    id = e.id,
+                    packageId = e.packageId,
+                    kind = e.kind,
+                    amount = e.amount,
+                    note = e.note,
+                    sessionId = e.sessionId,
+                    sessionStartsAt = r.get(SESSIONS.STARTS_AT)?.atZoneSameInstant(zone)?.toOffsetDateTime(),
+                    createdAt = e.createdAt,
+                )
+            }
 
     fun createPackage(me: User, relationshipId: UUID, body: CreatePackageRequest): CreditSummary {
         val rel = loadForParty(me, relationshipId)
@@ -544,6 +557,7 @@ class CreditService(
             .fetch()
             .groupBy({ it.value1() }, { it.value2() to it.value3() })
             .mapValues { it.value.toMap() }
+        val lastUse = lastUseDays(tx, ids)
         val today = today()
         return packages.map { p ->
             val c = counts[p.id].orEmpty()
@@ -565,10 +579,31 @@ class CreditService(
                 price = p.price,
                 note = p.note,
                 paid = p.paidAt != null,
+                finishedOn = lastUse[p.id].takeIf { reserved == 0 && p.totalCredits + adj - consumed - burned <= 0 },
                 createdAt = p.createdAt.atZoneSameInstant(zone).toOffsetDateTime(),
                 closedAt = p.closedAt?.atZoneSameInstant(zone)?.toOffsetDateTime(),
             )
         }
+    }
+
+    /** Paket -> hak harcayan son hareketin günü: kullanılan/yanan dersin ya da elle düşmenin tarihi. */
+    private fun lastUseDays(tx: DSLContext, ids: List<UUID>): Map<UUID, LocalDate> {
+        val lessons = tx.select(SESSION_PARTICIPANTS.PACKAGE_ID, DSL.max(SESSIONS.STARTS_AT))
+            .from(SESSION_PARTICIPANTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
+            .where(SESSION_PARTICIPANTS.PACKAGE_ID.`in`(ids))
+            .and(SESSION_PARTICIPANTS.CREDIT_STATE.`in`(CreditState.CONSUMED, CreditState.BURNED))
+            .groupBy(SESSION_PARTICIPANTS.PACKAGE_ID)
+            .fetch { it.value1()!! to it.value2()!! }
+        val adjustments = tx.select(PACKAGE_LEDGER.PACKAGE_ID, DSL.max(PACKAGE_LEDGER.CREATED_AT))
+            .from(PACKAGE_LEDGER)
+            .where(PACKAGE_LEDGER.PACKAGE_ID.`in`(ids))
+            .and(PACKAGE_LEDGER.KIND.eq(LedgerKind.ADJUST)).and(PACKAGE_LEDGER.AMOUNT.lt(0))
+            .groupBy(PACKAGE_LEDGER.PACKAGE_ID)
+            .fetch { it.value1()!! to it.value2()!! }
+        return (lessons + adjustments)
+            .groupBy({ it.first }, { it.second.atZoneSameInstant(zone).toLocalDate() })
+            .mapValues { it.value.max() }
     }
 
     private fun setState(tx: DSLContext, sessionId: UUID, studentId: UUID, state: String, packageId: UUID?) {

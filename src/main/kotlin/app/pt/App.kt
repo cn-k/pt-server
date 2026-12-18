@@ -170,6 +170,9 @@ class ApiServer(
         app.post("/api/relationships/{id}/packages") { ctx ->
             ctx.status(201).json(credits.createPackage(ctx.user(), ctx.uuidParam("id"), ctx.body<CreatePackageRequest>()))
         }
+        app.get("/api/packages/{id}/history") { ctx ->
+            ctx.json(credits.packageHistory(ctx.user(), ctx.uuidParam("id")))
+        }
         app.put("/api/packages/{id}/payment") { ctx ->
             ctx.json(credits.setPayment(ctx.user(), ctx.uuidParam("id"), ctx.body<PackagePaymentRequest>()))
         }

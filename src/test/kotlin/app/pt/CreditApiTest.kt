@@ -210,6 +210,24 @@ class CreditApiTest {
     }
 
     @Test
+    fun `paket gecmisi eskiden yeniye, biten pakette bitis tarihi`() {
+        val p = pair()
+        val pkg = addPackage(p, 2)["packages"][0]
+        val id = pkg["id"].asText()
+        assertTrue(pkg["finishedOn"].isNull)
+
+        t.post("/api/packages/$id/adjust", p.trainer, mapOf("amount" to -1, "note" to "ilk"))
+        t.clock.now = t.clock.now.plusSeconds(60)
+        val empty = t.post("/api/packages/$id/adjust", p.trainer, mapOf("amount" to -1, "note" to "ikinci"))
+        assertEquals(LocalDate.ofInstant(t.clock.now, SessionRules.ZONE).toString(), empty.body["packages"][0]["finishedOn"].asText())
+
+        val history = t.get("/api/packages/$id/history", p.student)
+        assertEquals(200, history.status, history.body.toString())
+        assertEquals(listOf("ilk", "ikinci"), history.body.map { it["note"].asText() })
+        assertEquals(404, t.get("/api/packages/$id/history", "yabanci@ornek.com").status)
+    }
+
+    @Test
     fun `odeme durumunu sadece hoca isaretler, hak hesabini etkilemez`() {
         val p = pair()
         val unpaid = addPackage(p, 5)["packages"][0]
