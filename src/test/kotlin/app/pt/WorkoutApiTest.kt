@@ -203,6 +203,49 @@ class WorkoutApiTest {
     }
 
     @Test
+    fun `hoca ogrencinin set yetkisini secer, sure dolunca ogrenci degistiremez`() {
+        val p = pair()
+        val dayId = pullDayProgram(p.trainer)["days"][0]["id"].asText()
+        val sessionId = scheduledSession(p)
+        val curl = t.put("/api/sessions/$sessionId/workout", p.trainer, mapOf("programDayId" to dayId))
+            .body["workout"]["exercises"][0]["id"].asText()
+        val set = "/api/sessions/$sessionId/workout/exercises/$curl/sets/1"
+        val values = mapOf("weightKg" to 10, "reps" to 10)
+        fun rel(email: String) = t.get("/api/relationships", email).body.first { it["id"].asText() == p.relId }
+        fun permission(value: String, email: String = p.trainer) =
+            t.put("/api/relationships/${p.relId}/set-permission", email, mapOf("permission" to value)).status
+        fun workout(email: String) = t.get("/api/sessions/$sessionId/workout", email).body["workout"]
+
+        assertEquals("allow", rel(p.student)["setPermission"].asText())
+        assertEquals(403, permission("allow", p.student))
+        assertEquals(400, permission("x"))
+
+        assertEquals(200, permission("deny"))
+        assertEquals("denied", workout(p.student)["logLock"].asText())
+        assertEquals(403, t.put(set, p.student, values).status)
+        assertEquals(200, t.put(set, p.trainer, values).status)
+
+        assertEquals(200, permission("notify"))
+        assertEquals(200, t.put(set, p.student, values).status)
+        assertEquals(true, workout(p.trainer)["studentChanged"].asBoolean())
+        assertEquals(true, workout(p.trainer)["exercises"][0]["loggedSets"][0]["byStudent"].asBoolean())
+        assertEquals(false, workout(p.student)["studentChanged"].asBoolean())
+        assertEquals(listOf(sessionId), rel(p.trainer)["unseenWorkoutSessionIds"].map { it.asText() })
+        assertEquals(0, rel(p.student)["unseenWorkoutSessionIds"].size())
+        assertEquals(403, t.post("/api/sessions/$sessionId/workout/review", p.student).status)
+        assertEquals(200, t.post("/api/sessions/$sessionId/workout/review", p.trainer).status)
+        assertEquals(0, rel(p.trainer)["unseenWorkoutSessionIds"].size())
+
+        // Ders gününden iki gün sonrası: öğrenci kilitli, hoca değiştirebilir.
+        t.clock.now = Instant.now().plus(Duration.ofDays(40))
+        assertEquals("expired", workout(p.student)["logLock"].asText())
+        assertEquals("log_expired", t.put(set, p.student, values).body["error"]["code"].asText())
+        assertEquals(409, t.delete(set, p.student).status)
+        assertEquals(200, t.put(set, p.trainer, values).status)
+        t.clock.now = Instant.now()
+    }
+
+    @Test
     fun `onay bekleyen derse set girilemez`() {
         val p = pair()
         val dayId = pullDayProgram(p.trainer)["days"][0]["id"].asText()

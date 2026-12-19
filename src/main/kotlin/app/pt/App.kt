@@ -36,6 +36,7 @@ import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.AssignProgramRequest
 import app.pt.relationships.ProgramSharingRequest
+import app.pt.relationships.SetPermissionRequest
 import app.pt.relationships.CreateRelationshipRequest
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
@@ -250,6 +251,9 @@ class ApiServer(
         app.get("/api/relationships/{id}/programs/{assignmentId}") { ctx ->
             ctx.json(relationships.assignedProgramContent(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("assignmentId")))
         }
+        app.put("/api/relationships/{id}/set-permission") { ctx ->
+            ctx.json(relationships.setSetPermission(ctx.user(), ctx.uuidParam("id"), ctx.body<SetPermissionRequest>()))
+        }
         app.put("/api/relationships/{id}/program-sharing") { ctx ->
             ctx.json(relationships.setProgramSharing(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramSharingRequest>()))
         }
@@ -321,6 +325,7 @@ class ApiServer(
             ctx.json(workouts.attach(ctx.user(), ctx.uuidParam("id"), ctx.body<AttachWorkoutRequest>()))
         }
         app.delete("/api/sessions/{id}/workout") { ctx -> ctx.json(workouts.detach(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/sessions/{id}/workout/review") { ctx -> ctx.json(workouts.review(ctx.user(), ctx.uuidParam("id"))) }
         app.put("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
             ctx.json(
                 workouts.logSet(

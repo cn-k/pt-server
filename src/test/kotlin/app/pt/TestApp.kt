@@ -88,7 +88,7 @@ class TestApp : AutoCloseable {
         notifications = NotificationService(database.dsl, push, clock)
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
-            ProgramService(database.dsl), WorkoutService(database.dsl), credits,
+            ProgramService(database.dsl), WorkoutService(database.dsl, clock), credits,
             MeasurementService(database.dsl, relationships, clock),
             ParqService(database.dsl, relationships, clock),
             ProgressService(database.dsl, relationships, clock),

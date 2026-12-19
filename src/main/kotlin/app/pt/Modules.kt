@@ -43,7 +43,7 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { InviteService(get(), get(), config.inviteLinkBase) }
     single { SessionService(get(), get(), get(), get()) }
     single { ProgramService(get()) }
-    single { WorkoutService(get()) }
+    single { WorkoutService(get(), get()) }
     single { MeasurementService(get(), get(), get()) }
     single { ParqService(get(), get(), get()) }
     single { ProgressService(get(), get(), get()) }

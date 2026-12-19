@@ -1,5 +1,7 @@
 package app.pt.programs
 
+import app.pt.notifications.NotificationService
+import java.time.Clock
 import app.pt.api.badRequest
 import app.pt.api.conflict
 import app.pt.api.forbidden
@@ -43,6 +45,13 @@ data class WorkoutExerciseUpdate(
 /** "up" veya "down". */
 data class MoveExerciseRequest(val direction: String?)
 
+object SetPermission {
+    const val ALLOW = "allow"
+    const val NOTIFY = "notify"
+    const val DENY = "deny"
+    val ALL = setOf(ALLOW, NOTIFY, DENY)
+}
+
 data class LogSetRequest(val weightKg: BigDecimal? = null, val reps: Int? = null, val seconds: Int? = null)
 
 data class LoggedSetView(
@@ -51,6 +60,8 @@ data class LoggedSetView(
     val reps: Int?,
     val seconds: Int?,
     val loggedAt: OffsetDateTime,
+    /** Sadece hocaya: seti son giren öğrenci. */
+    val byStudent: Boolean = false,
 )
 
 /** Aynı egzersizin öğrencinin bir önceki dersindeki setleri. */
@@ -79,12 +90,19 @@ data class WorkoutView(
     val canEditExercises: Boolean,
     val canLog: Boolean,
     val exercises: List<WorkoutExerciseView>,
+    /** canLog false ise neden: "status" (ders onaysız/iptal), "denied" (hoca kapattı), "expired" (süre doldu). */
+    val logLock: String? = null,
+    /** Sadece hocaya: öğrencinin değiştirdiği, henüz görülmemiş setler var. */
+    val studentChanged: Boolean = false,
 )
 
 /** Antrenman yoksa workout null döner. */
 data class WorkoutEnvelope(val workout: WorkoutView?)
 
-class WorkoutService(private val dsl: DSLContext) {
+class WorkoutService(
+    private val dsl: DSLContext,
+    private val clock: Clock,
+) {
     private val zone = SessionRules.ZONE
 
     fun get(me: User, sessionId: UUID): WorkoutEnvelope {
@@ -251,7 +269,7 @@ class WorkoutService(private val dsl: DSLContext) {
     /** Tek bir seti kaydeder; aynı set daha önce girildiyse üzerine yazar. */
     fun logSet(me: User, sessionId: UUID, workoutExerciseId: UUID, setIndex: Int, body: LogSetRequest): WorkoutEnvelope {
         val access = access(me, sessionId)
-        requireLoggable(access.session)
+        requireLoggable(access, me)
         if (setIndex !in 1..30) throw badRequest("invalid_set_index", "Set numarası 1 ile 30 arasında olmalı")
         val measureType = workoutExerciseMeasureType(sessionId, workoutExerciseId)
         validateValues(body.reps, body.weightKg, body.seconds)
@@ -278,23 +296,75 @@ class WorkoutService(private val dsl: DSLContext) {
             .set(LOGGED_SETS.LOGGED_BY, me.id)
             .set(LOGGED_SETS.LOGGED_AT, now)
             .execute()
+        flagStudentChange(access, me)
         return WorkoutEnvelope(load(access))
     }
 
     fun deleteSet(me: User, sessionId: UUID, workoutExerciseId: UUID, setIndex: Int): WorkoutEnvelope {
         val access = access(me, sessionId)
-        requireLoggable(access.session)
+        requireLoggable(access, me)
         workoutExerciseMeasureType(sessionId, workoutExerciseId)
-        dsl.deleteFrom(LOGGED_SETS)
+        val deleted = dsl.deleteFrom(LOGGED_SETS)
             .where(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(workoutExerciseId))
             .and(LOGGED_SETS.SET_INDEX.eq(setIndex))
             .execute()
+        if (deleted > 0) flagStudentChange(access, me)
         return WorkoutEnvelope(load(access))
     }
 
     // ---- iç işler ----
 
-    private data class Access(val session: SessionsRecord, val studentId: UUID?, val isTrainer: Boolean)
+    /** Hocanın gördüğünü işaretler: öğrencinin değiştirdiği setler uyarısı kalkar. */
+    fun review(me: User, sessionId: UUID): WorkoutEnvelope {
+        val access = access(me, sessionId)
+        if (!access.isTrainer) throw forbidden("Bunu sadece hoca işaretleyebilir")
+        dsl.update(SESSION_WORKOUTS)
+            .setNull(SESSION_WORKOUTS.STUDENT_CHANGED_AT)
+            .where(SESSION_WORKOUTS.SESSION_ID.eq(sessionId))
+            .execute()
+        return WorkoutEnvelope(load(access))
+    }
+
+    /** "Haber ver" yetkisinde öğrencinin ilk değişikliği hocaya bildirilir; hoca görene kadar tekrarlanmaz. */
+    private fun flagStudentChange(access: Access, me: User) {
+        if (access.isTrainer || access.setPermission != SetPermission.NOTIFY) return
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val first = tx.update(SESSION_WORKOUTS)
+                .set(SESSION_WORKOUTS.STUDENT_CHANGED_AT, clock.instant().atZone(zone).toOffsetDateTime())
+                .where(SESSION_WORKOUTS.SESSION_ID.eq(access.session.id))
+                .and(SESSION_WORKOUTS.STUDENT_CHANGED_AT.isNull)
+                .execute() == 1
+            if (first) {
+                NotificationService.enqueue(
+                    tx, access.session.trainerId, "Antrenman girildi: ${me.displayName}",
+                    "Öğrencinin girdiği setlere bak.", sessionId = access.session.id,
+                )
+            }
+        }
+    }
+
+    /** Öğrenci, ders gününden sonraki günün sonuna kadar değiştirebilir. */
+    private fun studentDeadlinePassed(session: SessionsRecord): Boolean {
+        val end = session.startsAt.atZoneSameInstant(zone).toLocalDate().plusDays(2).atStartOfDay(zone).toInstant()
+        return !clock.instant().isBefore(end)
+    }
+
+    private fun logLock(access: Access): String? = when {
+        access.session.status !in LOGGABLE -> "status"
+        access.isTrainer -> null
+        access.setPermission == SetPermission.DENY -> "denied"
+        studentDeadlinePassed(access.session) -> "expired"
+        else -> null
+    }
+
+    private data class Access(
+        val session: SessionsRecord,
+        val studentId: UUID?,
+        val isTrainer: Boolean,
+        /** İsteyen öğrenciyse kendi yetkisi. */
+        val setPermission: String? = null,
+    )
 
     /**
      * Derse erişim: hoca veya katılımcı öğrenci. Bağlantı bittikten sonra hoca ders kaydını görebilir
@@ -303,7 +373,7 @@ class WorkoutService(private val dsl: DSLContext) {
     private fun access(me: User, sessionId: UUID): Access {
         val session = dsl.selectFrom(SESSIONS).where(SESSIONS.ID.eq(sessionId)).fetchOne()
             ?: throw notFound("Ders bulunamadı")
-        val participant = dsl.select(SESSION_PARTICIPANTS.STUDENT_ID, RELATIONSHIPS.STATUS)
+        val participant = dsl.select(SESSION_PARTICIPANTS.STUDENT_ID, RELATIONSHIPS.STATUS, RELATIONSHIPS.SET_PERMISSION)
             .from(SESSION_PARTICIPANTS)
             .leftJoin(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
             .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
@@ -318,7 +388,8 @@ class WorkoutService(private val dsl: DSLContext) {
         if (isTrainer && endedRelationship) {
             throw forbidden("Bağlantı sona erdiği için bu dersin antrenman verisi görüntülenemez")
         }
-        return Access(session, studentIds.firstOrNull(), isTrainer)
+        val own = participant.firstOrNull { it.get(SESSION_PARTICIPANTS.STUDENT_ID) == me.id }
+        return Access(session, studentIds.firstOrNull(), isTrainer, own?.get(RELATIONSHIPS.SET_PERMISSION))
     }
 
     private fun requireExerciseEditor(me: User, sessionId: UUID): kotlin.Pair<Access, UUID> {
@@ -363,9 +434,11 @@ class WorkoutService(private val dsl: DSLContext) {
         }
     }
 
-    private fun requireLoggable(session: SessionsRecord) {
-        if (session.status !in LOGGABLE) {
-            throw conflict("not_loggable", "Set sadece planlanmış veya tamamlanmış derslere girilebilir")
+    private fun requireLoggable(access: Access, me: User) {
+        when (logLock(access)) {
+            "status" -> throw conflict("not_loggable", "Set sadece planlanmış veya tamamlanmış derslere girilebilir")
+            "denied" -> throw forbidden("Bu öğrencide set girişini sadece hoca yapabilir")
+            "expired" -> throw conflict("log_expired", "Süre doldu: setleri artık sadece hocan değiştirebilir")
         }
     }
 
@@ -413,7 +486,9 @@ class WorkoutService(private val dsl: DSLContext) {
             name = workout.name,
             canEditPlan = access.isTrainer && logged.isEmpty() && access.session.status in ATTACHABLE,
             canEditExercises = access.isTrainer && access.session.status in ATTACHABLE,
-            canLog = access.session.status in LOGGABLE,
+            canLog = logLock(access) == null,
+            logLock = logLock(access),
+            studentChanged = access.isTrainer && workout.studentChangedAt != null,
             exercises = rows.map { r ->
                 val e = r.into(SESSION_WORKOUT_EXERCISES)
                 WorkoutExerciseView(
@@ -425,7 +500,7 @@ class WorkoutService(private val dsl: DSLContext) {
                     targetWeightKg = e.targetWeightKg,
                     targetSeconds = e.targetSeconds,
                     notes = e.notes,
-                    loggedSets = logged[e.id].orEmpty().map { it.toView() },
+                    loggedSets = logged[e.id].orEmpty().map { it.toView(access) },
                     previous = previous[e.exerciseId],
                 )
             },
@@ -454,13 +529,15 @@ class WorkoutService(private val dsl: DSLContext) {
             val sameSession = list.filter { it.get(SESSIONS.ID) == latestSession }
             PreviousPerformance(
                 sessionStartsAt = sameSession.first().get(SESSIONS.STARTS_AT).atZoneSameInstant(zone).toOffsetDateTime(),
-                sets = sameSession.map { it.into(LOGGED_SETS).toView() },
+                sets = sameSession.map { it.into(LOGGED_SETS).toView(access) },
             )
         }
     }
 
-    private fun app.pt.db.generated.tables.records.LoggedSetsRecord.toView() =
-        LoggedSetView(setIndex, weightKg, reps, seconds, loggedAt.atZoneSameInstant(zone).toOffsetDateTime())
+    private fun app.pt.db.generated.tables.records.LoggedSetsRecord.toView(access: Access) = LoggedSetView(
+        setIndex, weightKg, reps, seconds, loggedAt.atZoneSameInstant(zone).toOffsetDateTime(),
+        byStudent = access.isTrainer && loggedBy != access.session.trainerId,
+    )
 
     companion object {
         private val ATTACHABLE = setOf(SessionStatus.REQUESTED, SessionStatus.SCHEDULED, SessionStatus.COMPLETED)

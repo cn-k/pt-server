@@ -1,5 +1,7 @@
 package app.pt.relationships
 
+import app.pt.programs.SetPermission
+import app.pt.db.generated.Tables.SESSION_WORKOUTS
 import app.pt.programs.ProgramAssignmentView
 import app.pt.programs.ProgramHistory
 import app.pt.programs.ProgramView
@@ -65,6 +67,10 @@ data class RelationshipView(
     val canAddMeasurement: Boolean,
     /** Sadece aktif bağlantıda hocaya: öğrencinin henüz görmediği bir sağlık formu var. */
     val parqReviewNeeded: Boolean = false,
+    /** Öğrencinin set girme yetkisi: "allow", "notify" (hocaya haber verilir) veya "deny". */
+    val setPermission: String = SetPermission.ALLOW,
+    /** Sadece aktif bağlantıda hocaya: öğrencinin set değiştirdiği, görülmemiş dersler; en yenisi ilk. */
+    val unseenWorkoutSessionIds: List<UUID> = emptyList(),
 )
 
 /** Atanmış programın adı ve günlerinin adları; ayrıntılar (egzersizler) paylaşım iznine bağlı. */
@@ -73,6 +79,8 @@ data class ProgramRef(val id: UUID, val name: String, val dayNames: List<String>
 data class AssignProgramRequest(val programId: UUID?)
 
 data class ProgramSharingRequest(val shared: Boolean?)
+
+data class SetPermissionRequest(val permission: String?)
 
 /**
  * Bağlantılar tek yönlüdür: sadece hoca öğrenci ekler. counterpartRole verilmezse "student" kabul edilir;
@@ -134,6 +142,15 @@ class RelationshipService(
             .orderBy(PARQ_RESPONSES.CREATED_AT)
             .fetch()
             .associate { it.value1() to it.value2() }
+        val unseen: Map<UUID, List<UUID>> = dsl.select(SESSION_PARTICIPANTS.RELATIONSHIP_ID, SESSIONS.ID)
+            .from(SESSION_WORKOUTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_WORKOUTS.SESSION_ID))
+            .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
+            .where(SESSIONS.TRAINER_ID.eq(me.id))
+            .and(SESSION_WORKOUTS.STUDENT_CHANGED_AT.isNotNull)
+            .orderBy(SESSIONS.STARTS_AT.desc())
+            .fetch()
+            .groupBy({ it.value1()!! }, { it.value2()!! })
         return rows.map { r ->
             val rel = r.into(RELATIONSHIPS)
             // E-posta, bağlantı bittikten sonra karşı tarafa gösterilmez.
@@ -150,6 +167,8 @@ class RelationshipService(
                     ?.let { ProgramRef(it, r.get(PROGRAMS.NAME), dayNames[it].orEmpty()) },
                 parqReviewNeeded = rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE &&
                     latestParq[rel.studentId]?.let { it != rel.parqReviewedId } == true,
+                unseenWorkoutSessionIds = unseen[rel.id].orEmpty()
+                    .takeIf { rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE }.orEmpty(),
             )
         }
     }
@@ -370,6 +389,20 @@ class RelationshipService(
         return get(me, id)
     }
 
+    /** Hoca, öğrencinin set girip giremeyeceğini seçer. */
+    fun setSetPermission(me: User, id: UUID, body: SetPermissionRequest): RelationshipView {
+        val permission = body.permission?.takeIf { it in SetPermission.ALL }
+            ?: throw badRequest("invalid_permission", "permission 'allow', 'notify' veya 'deny' olmalı")
+        val rel = loadForParty(me, id)
+        if (rel.trainerId != me.id) throw forbidden("Sadece hoca set yetkisini değiştirebilir")
+        if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
+        dsl.update(RELATIONSHIPS)
+            .set(RELATIONSHIPS.SET_PERMISSION, permission)
+            .where(RELATIONSHIPS.ID.eq(id))
+            .execute()
+        return get(me, id)
+    }
+
     /**
      * Atanmış programın kimliği, ayrıntılarını görme izni varsa. Hoca her zaman görür; öğrenci sadece
      * çalışma sürerken ve hoca paylaşmışsa. Program yoksa veya arşivlendiyse 404.
@@ -437,6 +470,7 @@ class RelationshipService(
         creditsRemaining: Int?,
         assignedProgram: ProgramRef?,
         parqReviewNeeded: Boolean,
+        unseenWorkoutSessionIds: List<UUID>,
     ) = RelationshipView(
         id = rel.id,
         trainer = trainer,
@@ -453,5 +487,7 @@ class RelationshipService(
         programShared = rel.programShared,
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
         parqReviewNeeded = parqReviewNeeded,
+        setPermission = rel.setPermission,
+        unseenWorkoutSessionIds = unseenWorkoutSessionIds,
     )
 }
