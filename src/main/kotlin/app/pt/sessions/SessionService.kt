@@ -76,6 +76,8 @@ data class CreateSessionRequest(
     val repeatWeekly: Boolean? = false,
     /** Haftalık tekrarın son günü (dahil). Boşsa süresiz tekrar eder. */
     val repeatUntil: LocalDate? = null,
+    /** Grup dersi: birden fazla öğrenci. Sadece hoca oluşturur, onay beklemez, tekrarlanmaz. */
+    val relationshipIds: List<UUID>? = null,
 )
 
 /** startsAt: yanıtlayanın gördüğü saat; istek bu arada taşındıysa yanıt reddedilir. */
@@ -87,10 +89,20 @@ data class RescheduleRequest(val startsAt: OffsetDateTime?)
 data class RescheduleRespondRequest(val accept: Boolean?, val startsAt: OffsetDateTime?)
 
 /** Hoca dersten sonra (veya ders başladıktan sonra) öğrencinin gelip gelmediğini işaretler. */
-data class AttendanceRequest(val attended: Boolean?)
+/** Grup dersinde studentId zorunludur. */
+data class AttendanceRequest(val attended: Boolean?, val studentId: UUID? = null)
 
 /** scope: "this" = sadece bu ders, "following" = bu ve sonraki tüm dersler (seri için). */
 data class CancelSessionRequest(val scope: String? = "this", val reason: String? = null)
+
+/** status: invited, confirmed, attended, no_show, cancelled. */
+data class ParticipantView(
+    val userId: UUID,
+    val displayName: String,
+    val relationshipId: UUID?,
+    val status: String,
+    val creditState: String,
+)
 
 data class SessionView(
     val id: UUID,
@@ -121,6 +133,9 @@ data class SessionView(
     val proposedByMe: Boolean,
     val canReschedule: Boolean,
     val canRespondReschedule: Boolean,
+    val isGroup: Boolean,
+    /** Hocaya tüm katılımcılar, öğrenciye sadece kendisi (`students` de öyle). */
+    val participants: List<ParticipantView>,
 )
 
 const val HISTORY_LIMIT = 50
@@ -172,25 +187,32 @@ class SessionService(
             .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
             .and(SESSIONS.STARTS_AT.lt(OffsetDateTime.now(clock)))
             .and(SESSIONS.STATUS.`in`(SessionStatus.COMPLETED, SessionStatus.NO_SHOW))
+            .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
             .orderBy(SESSIONS.STARTS_AT.desc())
             .limit(HISTORY_LIMIT)
             .fetch(SESSIONS.ID)
-        return byIds(me, ids).sortedByDescending { it.startsAt }
+        // Grup dersinde durum, bu öğrencinin katılımına göredir.
+        return byIds(me, ids).sortedByDescending { it.startsAt }.map { view ->
+            val missed = view.participants.any { it.relationshipId == relationshipId && it.status == "no_show" }
+            if (missed) view.copy(status = SessionStatus.NO_SHOW) else view
+        }
     }
 
     fun metrics(me: User, relationshipId: UUID): RelationshipMetrics {
         relationships.requireParty(me, relationshipId)
         val now = OffsetDateTime.now(clock)
-        val rows = dsl.select(SESSIONS.STATUS, SESSIONS.STARTS_AT, SESSION_PARTICIPANTS.CREDIT_STATE)
+        val rows = dsl.select(SESSIONS.STATUS, SESSIONS.STARTS_AT, SESSION_PARTICIPANTS.CREDIT_STATE, SESSION_PARTICIPANTS.STATUS)
             .from(SESSIONS)
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
             .and(SESSIONS.STARTS_AT.lt(now))
             .fetch()
-        val completed = rows.filter { it.get(SESSIONS.STATUS) == SessionStatus.COMPLETED }.map { it.get(SESSIONS.STARTS_AT) }
-        val noShow = rows.count { it.get(SESSIONS.STATUS) == SessionStatus.NO_SHOW }
+        fun statusOf(r: org.jooq.Record) =
+            ownStatus(r.get(SESSIONS.STATUS), r.get(SESSION_PARTICIPANTS.STATUS))
+        val completed = rows.filter { statusOf(it) == SessionStatus.COMPLETED }.map { it.get(SESSIONS.STARTS_AT) }
+        val noShow = rows.count { statusOf(it) == SessionStatus.NO_SHOW }
         val lateCancel = rows.count {
-            it.get(SESSIONS.STATUS) == SessionStatus.CANCELLED && it.get(SESSION_PARTICIPANTS.CREDIT_STATE) == CreditState.BURNED
+            statusOf(it) == SessionStatus.CANCELLED && it.get(SESSION_PARTICIPANTS.CREDIT_STATE) == CreditState.BURNED
         }
         val monthStart = now.atZoneSameInstant(zone).toLocalDate().withDayOfMonth(1).atStartOfDay(zone).toOffsetDateTime()
         val eightWeeksAgo = now.minusWeeks(8)
@@ -213,7 +235,10 @@ class SessionService(
     }
 
     fun create(me: User, body: CreateSessionRequest): List<SessionView> {
-        val relationshipId = body.relationshipId ?: throw badRequest("invalid_body", "relationshipId gerekli")
+        val group = body.relationshipIds?.distinct().orEmpty()
+        if (group.size > 1) return createGroup(me, body, group)
+        val relationshipId = body.relationshipId ?: group.singleOrNull()
+            ?: throw badRequest("invalid_body", "relationshipId gerekli")
         val rel = relationships.requireActiveForParty(me, relationshipId)
         val startsAt = body.startsAt ?: throw badRequest("invalid_start", "Başlangıç zamanı gerekli")
         val duration = body.durationMinutes ?: SessionRules.DEFAULT_DURATION_MINUTES
@@ -277,6 +302,61 @@ class SessionService(
             created
         }
         return byIds(me, ids)
+    }
+
+    /** Grup dersi: hoca oluşturur, herkes doğrudan derse yazılır; öğrenci sadece kendi katılımını iptal edebilir. */
+    private fun createGroup(me: User, body: CreateSessionRequest, relationshipIds: List<UUID>): List<SessionView> {
+        if (relationshipIds.size > MAX_GROUP_SIZE) {
+            throw badRequest("group_too_large", "Bir derste en fazla $MAX_GROUP_SIZE öğrenci olabilir")
+        }
+        val rels = relationshipIds.map { relationships.requireActiveForParty(me, it) }
+        if (rels.any { it.trainerId != me.id }) throw forbidden("Grup dersini sadece hoca oluşturabilir")
+        if (body.repeatWeekly == true) throw badRequest("group_no_repeat", "Grup dersi şimdilik tekrarlanamıyor")
+        val startsAt = body.startsAt ?: throw badRequest("invalid_start", "Başlangıç zamanı gerekli")
+        val duration = body.durationMinutes ?: SessionRules.DEFAULT_DURATION_MINUTES
+        validateSlot(startsAt, duration)
+        if (!isFuture(startsAt)) throw badRequest("start_in_past", "Geçmiş bir saate ders eklenemez")
+        val location = validateLocation(body.location)
+        val creditsBefore = credits.remainingByRelationship(relationshipIds)
+        val end = startsAt.plusMinutes(duration.toLong())
+
+        val id = dsl.transactionResult { cfg ->
+            val tx = cfg.dsl()
+            lockUsers(tx, me.id, *rels.map { it.studentId }.toTypedArray())
+            if (isTrainerBusy(tx, me.id, startsAt, end)) {
+                throw conflict("trainer_busy", "Hocanın ${format(startsAt)} saatinde başka bir dersi var")
+            }
+            rels.firstOrNull { isStudentBusy(tx, it.studentId, startsAt, end) }?.let {
+                val name = NotificationService.nameOf(tx, it.studentId)
+                throw conflict("student_busy", "$name: ${format(startsAt)} saatinde başka bir dersi var")
+            }
+            val plan = NewSession(me.id, rels.first().studentId, rels.first().id, me.id, duration, location)
+            val sessionId = UUID.randomUUID()
+            try {
+                tx.insertInto(SESSIONS)
+                    .set(sessionValues(sessionId, plan, startsAt, SessionStatus.SCHEDULED, seriesId = null))
+                    .execute()
+            } catch (e: DataAccessException) {
+                if (e.sqlStateOrNull() == SqlState.EXCLUSION_VIOLATION) {
+                    throw conflict("trainer_busy", "Hocanın ${format(startsAt)} saatinde başka bir dersi var")
+                }
+                throw e
+            }
+            tx.update(SESSIONS).set(SESSIONS.GROUP_NOTICE_AT, OffsetDateTime.now(clock)).where(SESSIONS.ID.eq(sessionId)).execute()
+            rels.forEach {
+                insertParticipant(tx, sessionId, plan.copy(studentId = it.studentId, relationshipId = it.id), "confirmed")
+            }
+            credits.allocate(tx, relationshipIds, me.id)
+            rels.forEach {
+                NotificationService.enqueue(
+                    tx, it.studentId, "Grup dersi eklendi",
+                    "${me.displayName} · ${NotificationService.dayTime(startsAt)}", sessionId = sessionId,
+                )
+            }
+            sessionId
+        }
+        NotificationService.notifyLowCredits(dsl, creditsBefore, credits.remainingByRelationship(relationshipIds))
+        return byIds(me, listOf(id))
     }
 
     /** Ders isteğini kabul veya ret eder. Ders onay bekleyen bir serinin parçasıysa yanıt tüm seriye uygulanır. */
@@ -346,6 +426,7 @@ class SessionService(
             validateSlot(startsAt, duration)
             if (!isFuture(startsAt)) throw badRequest("start_in_past", "Geçmiş bir saate ders taşınamaz")
             if (startsAt.isEqual(session.startsAt)) throw badRequest("same_time", "Ders zaten bu saatte")
+            if (isGroup(tx, id)) return@transactionResult moveGroup(tx, me, session, startsAt)
             if (me.id != session.trainerId) {
                 AvailabilityService.violation(tx, session.trainerId, startsAt.atZoneSameInstant(zone), duration)
                     ?.let { throw badRequest("outside_working_hours", it) }
@@ -357,6 +438,20 @@ class SessionService(
             }
         }
         return byIds(me, ids)
+    }
+
+    /** Grup dersinde herkesin onayı beklenmez: hoca taşır, öğrencilere haber gider. */
+    private fun moveGroup(tx: DSLContext, me: User, session: SessionsRecord, startsAt: OffsetDateTime): List<UUID> {
+        if (me.id != session.trainerId) throw forbidden("Grup dersinin saatini sadece hoca değiştirebilir")
+        lockParticipants(tx, session)
+        val end = startsAt.plus(Duration.between(session.startsAt, session.endsAt))
+        requireFree(tx, session, startsAt, end, ignore = listOf(session.id))
+        updateTime(tx, session.id, startsAt, end)
+        tx.update(SESSIONS).set(SESSIONS.GROUP_NOTICE_AT, OffsetDateTime.now(clock)).where(SESSIONS.ID.eq(session.id)).execute()
+        credits.allocate(tx, relationshipIdsOf(tx, listOf(session.id)), me.id)
+        val change = "${NotificationService.dayTime(session.startsAt)} → ${NotificationService.dayTime(startsAt)}"
+        notifyCounterpart(tx, me, session, "Grup dersinin saati değişti", change)
+        return listOf(session.id)
     }
 
     /** Henüz onaylanmamış istek doğrudan taşınır; onay, taşıyanın karşısındaki tarafa geçer. */
@@ -486,7 +581,11 @@ class SessionService(
     private fun studentIds(tx: DSLContext, sessionId: UUID): List<UUID> =
         tx.select(SESSION_PARTICIPANTS.STUDENT_ID).from(SESSION_PARTICIPANTS)
             .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
+            .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
             .fetch { it.value1() }
+
+    private fun isGroup(tx: DSLContext, sessionId: UUID): Boolean =
+        tx.fetchCount(SESSION_PARTICIPANTS, SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId)) > 1
 
     private fun lockParticipants(tx: DSLContext, session: SessionsRecord) =
         lockUsers(tx, session.trainerId, *studentIds(tx, session.id).toTypedArray())
@@ -539,6 +638,7 @@ class SessionService(
             throw badRequest("session_started", "Başlamış veya geçmiş bir ders iptal edilemez")
         }
         val now = OffsetDateTime.now(clock)
+        if (me.id != session.trainerId && isGroup(dsl, session.id)) return cancelOwn(me, session, reason)
 
         val ids = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
@@ -562,6 +662,13 @@ class SessionService(
                         .fetch(SESSIONS.ID)
                 }
             }
+            // Grup dersinden daha önce ayrılanların yanan hakkı, hoca dersi iptal edince geri dönmez.
+            val alreadyLeft = tx.select(SESSION_PARTICIPANTS.SESSION_ID, SESSION_PARTICIPANTS.STUDENT_ID)
+                .from(SESSION_PARTICIPANTS)
+                .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(affected))
+                .and(SESSION_PARTICIPANTS.STATUS.eq("cancelled"))
+                .fetch { it.value1() to it.value2() }.toSet()
+            val notified = studentIds(tx, session.id)
             tx.update(SESSIONS)
                 .set(SESSIONS.STATUS, SessionStatus.CANCELLED)
                 .set(SESSIONS.CANCELLED_BY, me.id)
@@ -574,13 +681,8 @@ class SessionService(
                 .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
                 .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(affected))
                 .execute()
-            credits.onCancelled(tx, affected, cancelledBy = me.id)
-            val others = if (me.id == session.trainerId) {
-                tx.select(SESSION_PARTICIPANTS.STUDENT_ID).from(SESSION_PARTICIPANTS)
-                    .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id)).fetch(SESSION_PARTICIPANTS.STUDENT_ID)
-            } else {
-                listOf(session.trainerId)
-            }
+            credits.onCancelled(tx, affected, cancelledBy = me.id, skip = alreadyLeft)
+            val others = if (me.id == session.trainerId) notified else listOf(session.trainerId)
             val more = if (affected.size > 1) " (ve sonraki ${affected.size - 1} ders)" else ""
             val why = reason?.let { " · $it" } ?: ""
             others.forEach {
@@ -593,6 +695,44 @@ class SessionService(
         }
         return byIds(me, ids)
     }
+
+    /** Grup dersinden ayrılma: ders diğerleriyle devam eder, hak kuralı sadece ayrılana uygulanır. */
+    private fun cancelOwn(me: User, session: SessionsRecord, reason: String?): List<SessionView> {
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val locked = lockSession(tx, session.id)
+            val left = tx.update(SESSION_PARTICIPANTS)
+                .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id))
+                .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(me.id))
+                .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
+                .execute()
+            if (left == 0) throw conflict("not_cancellable", "Bu dersten zaten ayrıldınız")
+            credits.onCancelled(
+                tx, listOf(session.id), cancelledBy = me.id,
+                burnAllowed = noticedInTime(locked.groupNoticeAt, locked.startsAt, credits.policy(locked.trainerId, tx)),
+                only = me.id,
+            )
+            if (studentIds(tx, session.id).isEmpty()) {
+                tx.update(SESSIONS)
+                    .set(SESSIONS.STATUS, SessionStatus.CANCELLED)
+                    .set(SESSIONS.CANCELLED_BY, me.id)
+                    .set(SESSIONS.UPDATED_AT, OffsetDateTime.now(clock))
+                    .where(SESSIONS.ID.eq(session.id))
+                    .execute()
+            }
+            val why = reason?.let { " · $it" } ?: ""
+            NotificationService.enqueue(
+                tx, session.trainerId, "Grup dersinden ayrılan var",
+                "${me.displayName} · ${NotificationService.dayTime(locked.startsAt)}$why", sessionId = session.id,
+            )
+        }
+        return byIds(me, listOf(session.id))
+    }
+
+    /** Öğrenciye saat, iptal süresi başlamadan bildirildi mi? Onayı alınmadığı için aksi halde hak yanmaz. */
+    private fun noticedInTime(noticeAt: OffsetDateTime?, startsAt: OffsetDateTime, policy: CreditPolicy): Boolean =
+        noticeAt == null || Duration.between(noticeAt, startsAt) >= Duration.ofHours(policy.cancelWindowHours.toLong())
 
     /**
      * Hoca, ders başladıktan sonra öğrencinin gelip gelmediğini işaretler.
@@ -610,6 +750,11 @@ class SessionService(
             throw conflict("not_started", "Yoklama ders başladıktan sonra işaretlenebilir")
         }
         val now = OffsetDateTime.now(clock)
+        if (isGroup(dsl, id)) {
+            val studentId = body.studentId ?: throw badRequest("invalid_body", "Grup dersinde studentId gerekli")
+            markInGroup(id, session.trainerId, studentId, attended)
+            return byIds(me, listOf(id)).single()
+        }
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             tx.selectFrom(SESSIONS).where(SESSIONS.ID.eq(id)).forUpdate().fetchSingle()
@@ -638,6 +783,33 @@ class SessionService(
             }
         }
         return byIds(me, listOf(id)).single()
+    }
+
+    /** İlk işaretlemede ders tamamlanır ve herkes gelmiş sayılır; hoca gelmeyenleri tek tek işaretler. */
+    private fun markInGroup(id: UUID, trainerId: UUID, studentId: UUID, attended: Boolean) {
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val session = lockSession(tx, id)
+            val one = SESSION_PARTICIPANTS.SESSION_ID.eq(id).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId))
+            val current = tx.select(SESSION_PARTICIPANTS.STATUS).from(SESSION_PARTICIPANTS).where(one)
+                .fetchOne(SESSION_PARTICIPANTS.STATUS) ?: throw notFound("Öğrenci bu derste yok")
+            if (current == "cancelled") throw conflict("not_markable", "Öğrenci bu dersten ayrılmış")
+            if (session.status == SessionStatus.SCHEDULED) {
+                tx.update(SESSIONS)
+                    .set(SESSIONS.STATUS, SessionStatus.COMPLETED)
+                    .set(SESSIONS.UPDATED_AT, OffsetDateTime.now(clock))
+                    .where(SESSIONS.ID.eq(id))
+                    .execute()
+                tx.update(SESSION_PARTICIPANTS)
+                    .set(SESSION_PARTICIPANTS.STATUS, "attended")
+                    .where(SESSION_PARTICIPANTS.SESSION_ID.eq(id))
+                    .and(SESSION_PARTICIPANTS.STATUS.eq("confirmed"))
+                    .execute()
+            }
+            tx.update(SESSION_PARTICIPANTS).set(SESSION_PARTICIPANTS.STATUS, if (attended) "attended" else "no_show").where(one).execute()
+            if (!attended) credits.onNoShow(tx, id, trainerId, studentId)
+            credits.onCompleted(tx, listOf(id))
+        }
     }
 
     /**
@@ -802,6 +974,7 @@ class SessionService(
             DSL.selectOne().from(SESSIONS)
                 .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
                 .where(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId))
+                .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
                 .and(SESSIONS.STATUS.`in`(SessionStatus.OCCUPYING))
                 .and(SESSIONS.STARTS_AT.lt(end))
                 .and(SESSIONS.ENDS_AT.gt(start))
@@ -891,6 +1064,7 @@ class SessionService(
             SESSION_SERIES.STATUS,
             SESSION_WORKOUTS.NAME,
             SESSION_PARTICIPANTS.CREDIT_STATE,
+            SESSION_PARTICIPANTS.STATUS,
             TRAINER_SETTINGS.CANCEL_WINDOW_HOURS,
             TRAINER_SETTINGS.LATE_CANCEL_BURNS,
             TRAINER_SETTINGS.NO_SHOW_BURNS,
@@ -900,7 +1074,10 @@ class SessionService(
             .leftJoin(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .leftJoin(student).on(student.ID.eq(SESSION_PARTICIPANTS.STUDENT_ID))
             .leftJoin(SESSION_SERIES).on(SESSION_SERIES.ID.eq(SESSIONS.SERIES_ID))
-            .leftJoin(SESSION_WORKOUTS).on(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID))
+            .leftJoin(SESSION_WORKOUTS).on(
+                SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID)
+                    .and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID)),
+            )
             .leftJoin(TRAINER_SETTINGS).on(TRAINER_SETTINGS.TRAINER_ID.eq(SESSIONS.TRAINER_ID))
             .where(mine).and(filter)
             .orderBy(SESSIONS.STARTS_AT, SESSIONS.ID)
@@ -909,13 +1086,27 @@ class SessionService(
         return rows.groupBy { it.get(SESSIONS.ID) }.values.map { group ->
             val first = group.first()
             val s = first.into(SESSIONS)
-            val students = group.mapNotNull { r ->
-                r.get(SESSION_PARTICIPANTS.STUDENT_ID)?.let { UserRef(it, r.get(student.DISPLAY_NAME)) }
-            }
             val requestedByMe = s.requestedBy == me.id
             val isTrainer = s.trainerId == me.id
             // Öğrenci kendi satırını, hoca ilk öğrencinin satırını görür.
             val mineRow = group.firstOrNull { it.get(SESSION_PARTICIPANTS.STUDENT_ID) == me.id } ?: first
+            val isGroup = group.size > 1
+            val participants = group
+                .filter { isTrainer || it.get(SESSION_PARTICIPANTS.STUDENT_ID) == me.id }
+                .mapNotNull { r ->
+                    r.get(SESSION_PARTICIPANTS.STUDENT_ID)?.let {
+                        ParticipantView(
+                            userId = it,
+                            displayName = r.get(student.DISPLAY_NAME),
+                            relationshipId = r.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID),
+                            status = r.get(SESSION_PARTICIPANTS.STATUS),
+                            creditState = r.get(SESSION_PARTICIPANTS.CREDIT_STATE),
+                        )
+                    }
+                }
+                .sortedBy { it.displayName }
+            // Grup dersinden ayrılan veya gelmeyen öğrenci dersi kendi durumuyla görür.
+            val status = if (isGroup && !isTrainer) ownStatus(s.status, mineRow.get(SESSION_PARTICIPANTS.STATUS)) else s.status
             val creditState = mineRow.get(SESSION_PARTICIPANTS.CREDIT_STATE) ?: "none"
             val policy = first.get(TRAINER_SETTINGS.CANCEL_WINDOW_HOURS)?.let {
                 CreditPolicy(it, first.get(TRAINER_SETTINGS.LATE_CANCEL_BURNS), first.get(TRAINER_SETTINGS.NO_SHOW_BURNS))
@@ -926,32 +1117,48 @@ class SessionService(
                 seriesId = s.seriesId,
                 startsAt = s.startsAt.atZoneSameInstant(zone).toOffsetDateTime(),
                 endsAt = s.endsAt.atZoneSameInstant(zone).toOffsetDateTime(),
-                status = s.status,
+                status = status,
                 location = LocationDto(s.locationType, s.locationText),
                 trainer = UserRef(s.trainerId, first.get(trainer.DISPLAY_NAME)),
-                students = students,
+                students = participants.map { UserRef(it.userId, it.displayName) },
                 myRole = if (isTrainer) "trainer" else "student",
                 requestedByMe = requestedByMe,
                 canRespond = s.status == SessionStatus.REQUESTED && !requestedByMe,
                 isSeriesRequest = first.get(SESSION_SERIES.STATUS) == SeriesStatus.REQUESTED,
-                relationshipId = first.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID),
-                workoutName = first.get(SESSION_WORKOUTS.NAME),
+                // Grup dersinde hocaya tek bir bağlantı yoktur; `participants` kullanılır.
+                relationshipId = mineRow.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID).takeUnless { isGroup && isTrainer },
+                workoutName = if (isTrainer) {
+                    group.firstNotNullOfOrNull { it.get(SESSION_WORKOUTS.NAME) }
+                } else {
+                    mineRow.get(SESSION_WORKOUTS.NAME)
+                },
                 creditState = creditState,
-                lateCancelBurnsCredit = !isTrainer && s.status == SessionStatus.SCHEDULED &&
+                lateCancelBurnsCredit = !isTrainer && status == SessionStatus.SCHEDULED &&
+                    (!isGroup || noticedInTime(s.groupNoticeAt, s.startsAt, policy)) &&
                     creditState == "reserved" && !started && credits.isLateCancel(policy, s.startsAt),
                 canMarkAttendance = isTrainer && started && s.status in ATTENDANCE_STATUSES,
                 proposedStartsAt = s.proposedStartsAt?.takeIf { hasOpenProposal(s) }?.atZoneSameInstant(zone)?.toOffsetDateTime(),
                 proposedEndsAt = s.proposedStartsAt?.takeIf { hasOpenProposal(s) }
                     ?.plus(Duration.between(s.startsAt, s.endsAt))?.atZoneSameInstant(zone)?.toOffsetDateTime(),
                 proposedByMe = hasOpenProposal(s) && s.proposedBy == me.id,
-                canReschedule = s.status in SessionStatus.OCCUPYING && !started &&
+                canReschedule = status in SessionStatus.OCCUPYING && !started && (isTrainer || !isGroup) &&
                     !(hasOpenProposal(s) && s.proposedBy != me.id),
                 canRespondReschedule = hasOpenProposal(s) && s.proposedBy != me.id,
+                isGroup = isGroup,
+                participants = participants,
             )
         }
     }
 
+    /** Katılımcının kendi durumu: ayrıldıysa iptal, gelmediyse gelmedi, aksi halde dersin durumu. */
+    private fun ownStatus(sessionStatus: String, participantStatus: String): String = when (participantStatus) {
+        "cancelled" -> if (sessionStatus == SessionStatus.REJECTED) sessionStatus else SessionStatus.CANCELLED
+        "no_show" -> SessionStatus.NO_SHOW
+        else -> sessionStatus
+    }
+
     companion object {
+        const val MAX_GROUP_SIZE = 12
         private val ATTENDANCE_STATUSES = listOf(SessionStatus.SCHEDULED, SessionStatus.COMPLETED, SessionStatus.NO_SHOW)
         private val FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
     }

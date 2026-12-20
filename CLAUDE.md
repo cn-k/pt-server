@@ -64,7 +64,9 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
   Setleri hoca ve öğrenci tek tek girer. Set girilmiş antrenman değiştirilemez/kaldırılamaz.
   Hoca dersin kopyasını derse özel düzenleyebilir, set girilmiş olsa bile (`canEditExercises`; iptal/red edilmiş derste değil): egzersiz ekle (`POST /api/sessions/{id}/workout/exercises`), hedef/not değiştir (`PUT .../exercises/{exerciseId}`), çıkar (`DELETE`, seti girilmişse 409 `has_logged_sets`), sırala (`POST .../move`, `up`/`down`). Programın kendisi değişmez.
   Programsız antrenman: `PUT /api/sessions/{id}/workout` gövdesi `{ "empty": true, "name"? }` boş antrenman açar (varsayılan ad "Serbest antrenman").
-- Grup dersi ve deneme dersi: veri modeli destekler (session_participants çok satır, relationship_id null olabilir), arayüzde yok.
+- Grup dersi (V26, `POST /api/sessions { relationshipIds }`, en fazla 12): sadece hoca oluşturur, onay beklemez (`scheduled`), tekrarlanmaz; her katılımcının kendi paketinden 1 hak. Öğrenci sadece kendisi ayrılır (iptal kuralı ona uygulanır; saat ona iptal süresi içinde bildirildiyse, `sessions.group_notice_at`, hak yanmaz), ders sürer; herkes ayrılırsa iptal olur. Saati sadece hoca değiştirir, hemen geçerli. Yoklama `studentId` ile tek tek. Bağlantı biterse sadece o öğrenci dersten çıkar. Öğrenci diğer katılımcıları görmez. `SessionView.isGroup/participants`. Antrenman ders + öğrenciye aittir (`session_workouts.student_id`); hoca antrenman uçlarında `?studentId=` ile seçer, `allStudents` ile herkese verir.
+- Sonraki aşama (yazılmadı): öğrencinin kendisinin katıldığı kontenjanlı açık ders ve duyurusu, haftalık grup dersi, salonun açtığı ders, ayrı grup paketi.
+- Deneme dersi: veri modeli destekler (relationship_id null olabilir), arayüzde yok.
 - Sadece Türkçe, sadece Türkiye.
 
 ## Teknoloji

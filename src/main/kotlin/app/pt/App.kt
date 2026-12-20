@@ -320,12 +320,12 @@ class ApiServer(
             ctx.status(204)
         }
 
-        app.get("/api/sessions/{id}/workout") { ctx -> ctx.json(workouts.get(ctx.user(), ctx.uuidParam("id"))) }
+        app.get("/api/sessions/{id}/workout") { ctx -> ctx.json(workouts.get(ctx.user(), ctx.uuidParam("id"), ctx.studentParam())) }
         app.put("/api/sessions/{id}/workout") { ctx ->
-            ctx.json(workouts.attach(ctx.user(), ctx.uuidParam("id"), ctx.body<AttachWorkoutRequest>()))
+            ctx.json(workouts.attach(ctx.user(), ctx.uuidParam("id"), ctx.body<AttachWorkoutRequest>(), ctx.studentParam()))
         }
-        app.delete("/api/sessions/{id}/workout") { ctx -> ctx.json(workouts.detach(ctx.user(), ctx.uuidParam("id"))) }
-        app.post("/api/sessions/{id}/workout/review") { ctx -> ctx.json(workouts.review(ctx.user(), ctx.uuidParam("id"))) }
+        app.delete("/api/sessions/{id}/workout") { ctx -> ctx.json(workouts.detach(ctx.user(), ctx.uuidParam("id"), ctx.studentParam())) }
+        app.post("/api/sessions/{id}/workout/review") { ctx -> ctx.json(workouts.review(ctx.user(), ctx.uuidParam("id"), ctx.studentParam())) }
         app.put("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
             ctx.json(
                 workouts.logSet(
@@ -334,25 +334,26 @@ class ApiServer(
                     ctx.uuidParam("exerciseId"),
                     ctx.intParam("setIndex"),
                     ctx.body<LogSetRequest>(),
+                    ctx.studentParam(),
                 ),
             )
         }
         app.post("/api/sessions/{id}/workout/exercises") { ctx ->
-            ctx.json(workouts.addExercise(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramExerciseInput>()))
+            ctx.json(workouts.addExercise(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramExerciseInput>(), ctx.studentParam()))
         }
         app.put("/api/sessions/{id}/workout/exercises/{exerciseId}") { ctx ->
             ctx.json(
-                workouts.updateExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<WorkoutExerciseUpdate>()),
+                workouts.updateExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<WorkoutExerciseUpdate>(), ctx.studentParam()),
             )
         }
         app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}") { ctx ->
-            ctx.json(workouts.removeExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId")))
+            ctx.json(workouts.removeExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.studentParam()))
         }
         app.post("/api/sessions/{id}/workout/exercises/{exerciseId}/move") { ctx ->
-            ctx.json(workouts.moveExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<MoveExerciseRequest>()))
+            ctx.json(workouts.moveExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<MoveExerciseRequest>(), ctx.studentParam()))
         }
         app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
-            ctx.json(workouts.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex")))
+            ctx.json(workouts.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex"), ctx.studentParam()))
         }
 
         app.exception(ApiException::class.java) { e, ctx ->
@@ -394,4 +395,13 @@ private fun parseDate(text: String): LocalDate = try {
     LocalDate.parse(text)
 } catch (_: DateTimeParseException) {
     throw badRequest("invalid_date", "Tarih YYYY-AA-GG biçiminde olmalı")
+}
+
+/** Grup dersinde hocanın hangi öğrencinin antrenmanıyla çalıştığı. */
+private fun Context.studentParam(): UUID? = queryParam("studentId")?.let {
+    try {
+        UUID.fromString(it)
+    } catch (e: IllegalArgumentException) {
+        throw badRequest("invalid_id", "Geçersiz kimlik")
+    }
 }

@@ -115,7 +115,7 @@ class ProgressService(
         val today = clock.instant().atZone(SessionRules.ZONE).toLocalDate()
         val from = today.minusDays(today.dayOfWeek.value - 1L).minusWeeks(n - 1L)
         val since = from.atStartOfDay(SessionRules.ZONE).toOffsetDateTime()
-        val rows = setRows(completedWithSets(relationshipId, SESSIONS.STARTS_AT.ge(since), limit = MAX_HISTORY_WORKOUTS))
+        val rows = setRows(relationshipId, completedWithSets(relationshipId, SESSIONS.STARTS_AT.ge(since), limit = MAX_HISTORY_WORKOUTS))
         val tags = tagsFor(me, rows.map { it.exerciseId }.distinct())
         val exercises = rows.groupBy { it.exerciseId }
             .map { (exerciseId, sets) ->
@@ -168,7 +168,10 @@ class ProgressService(
         dsl.selectDistinct(SESSIONS.ID, SESSIONS.STARTS_AT)
             .from(SESSIONS)
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
-            .join(SESSION_WORKOUTS).on(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID))
+            .join(SESSION_WORKOUTS).on(
+                SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID)
+                    .and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID)),
+            )
             .join(SESSION_WORKOUT_EXERCISES).on(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(SESSION_WORKOUTS.ID))
             .join(LOGGED_SETS).on(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(SESSION_WORKOUT_EXERCISES.ID))
             .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
@@ -178,14 +181,21 @@ class ProgressService(
             .limit(limit)
             .fetch(SESSIONS.ID)
 
-    private fun setRows(sessionIds: List<UUID>): List<SetRow> =
+    private fun setRows(relationshipId: UUID, sessionIds: List<UUID>): List<SetRow> =
         if (sessionIds.isEmpty()) emptyList() else dsl.select(
             SESSIONS.ID, SESSIONS.STARTS_AT, SESSION_WORKOUTS.NAME,
             EXERCISES.ID, EXERCISES.NAME, EXERCISES.MEASURE_TYPE,
             LOGGED_SETS.WEIGHT_KG, LOGGED_SETS.REPS, LOGGED_SETS.SECONDS, LOGGED_SETS.SET_INDEX,
         )
             .from(SESSIONS)
-            .join(SESSION_WORKOUTS).on(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID))
+            .join(SESSION_PARTICIPANTS).on(
+                SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID)
+                    .and(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId)),
+            )
+            .join(SESSION_WORKOUTS).on(
+                SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID)
+                    .and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID)),
+            )
             .join(SESSION_WORKOUT_EXERCISES).on(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(SESSION_WORKOUTS.ID))
             .join(EXERCISES).on(EXERCISES.ID.eq(SESSION_WORKOUT_EXERCISES.EXERCISE_ID))
             .join(LOGGED_SETS).on(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(SESSION_WORKOUT_EXERCISES.ID))
@@ -220,7 +230,7 @@ class ProgressService(
         val n = window ?: DEFAULT_WINDOW
         if (n !in 1..MAX_WINDOW) throw badRequest("invalid_window", "Antrenman sayısı 1 ile $MAX_WINDOW arasında olmalı")
 
-        val rows = setRows(completedWithSets(relationshipId, DSL.noCondition(), limit = maxOf(2 * n, CHART_WORKOUTS)))
+        val rows = setRows(relationshipId, completedWithSets(relationshipId, DSL.noCondition(), limit = maxOf(2 * n, CHART_WORKOUTS)))
         val workouts = volumes(rows)
 
         val recent = workouts.take(n)

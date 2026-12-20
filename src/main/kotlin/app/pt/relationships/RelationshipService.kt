@@ -147,6 +147,7 @@ class RelationshipService(
             .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_WORKOUTS.SESSION_ID))
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .where(SESSIONS.TRAINER_ID.eq(me.id))
+            .and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID))
             .and(SESSION_WORKOUTS.STUDENT_CHANGED_AT.isNotNull)
             .orderBy(SESSIONS.STARTS_AT.desc())
             .fetch()
@@ -311,13 +312,38 @@ class RelationshipService(
                 .execute()
             ProgramHistory.close(tx, id, now)
 
-            val futureSessionIds = tx.select(SESSIONS.ID)
+            val upcoming = tx.select(SESSIONS.ID)
                 .from(SESSIONS)
                 .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
                 .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(id))
                 .and(SESSIONS.STARTS_AT.gt(now))
                 .and(SESSIONS.STATUS.`in`("requested", "scheduled"))
                 .fetch(SESSIONS.ID)
+            // Grup dersi iptal edilmez; sadece bağlantısı biten öğrenci dersten çıkar.
+            val groupIds = upcoming.filter { tx.fetchCount(SESSION_PARTICIPANTS, SESSION_PARTICIPANTS.SESSION_ID.eq(it)) > 1 }
+            for (sessionId in groupIds) {
+                val studentId = tx.update(SESSION_PARTICIPANTS)
+                    .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                    .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
+                    .and(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(id))
+                    .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
+                    .returning(SESSION_PARTICIPANTS.STUDENT_ID)
+                    .fetchOne()?.studentId ?: continue
+                credits.onCancelled(tx, listOf(sessionId), cancelledBy = byUserId, burnAllowed = false, only = studentId)
+                val anyoneLeft = tx.fetchExists(
+                    SESSION_PARTICIPANTS,
+                    SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId).and(SESSION_PARTICIPANTS.STATUS.ne("cancelled")),
+                )
+                if (!anyoneLeft) {
+                    tx.update(SESSIONS)
+                        .set(SESSIONS.STATUS, "cancelled")
+                        .set(SESSIONS.CANCELLED_BY, byUserId)
+                        .set(SESSIONS.UPDATED_AT, now)
+                        .where(SESSIONS.ID.eq(sessionId))
+                        .execute()
+                }
+            }
+            val futureSessionIds = upcoming - groupIds.toSet()
             if (futureSessionIds.isNotEmpty()) {
                 tx.update(SESSIONS)
                     .set(SESSIONS.STATUS, "cancelled")

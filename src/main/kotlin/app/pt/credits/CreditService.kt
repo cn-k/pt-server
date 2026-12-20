@@ -206,6 +206,7 @@ class CreditService(
             .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
             .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(rel.id))
             .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.NONE))
+            .and(SESSION_PARTICIPANTS.STATUS.notIn(ABSENT))
             .and(SESSIONS.STATUS.`in`(STATUS_SCHEDULED, STATUS_COMPLETED))
             .groupBy(SESSIONS.STATUS)
             .fetchMap(SESSIONS.STATUS, DSL.count())
@@ -238,7 +239,7 @@ class CreditService(
             .and(PACKAGES.CREATED_AT.ge(start)).and(PACKAGES.CREATED_AT.lt(end))
             .fetch(PACKAGES.PRICE)
 
-        val lessons = dsl.select(SESSIONS.STATUS, SESSION_PARTICIPANTS.CREDIT_STATE)
+        val lessons = dsl.select(SESSIONS.ID, SESSIONS.STATUS, SESSION_PARTICIPANTS.CREDIT_STATE)
             .from(SESSIONS)
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .where(SESSIONS.TRAINER_ID.eq(me.id))
@@ -270,7 +271,7 @@ class CreditService(
             packagesSold = sold.size,
             revenue = sold.filterNotNull().fold(BigDecimal.ZERO, BigDecimal::add),
             packagesWithoutPrice = sold.count { it == null },
-            lessonsCompleted = lessons.count { it.get(SESSIONS.STATUS) == STATUS_COMPLETED },
+            lessonsCompleted = lessons.filter { it.get(SESSIONS.STATUS) == STATUS_COMPLETED }.distinctBy { it.get(SESSIONS.ID) }.size,
             creditsUsed = lessons.count { it.get(SESSION_PARTICIPANTS.CREDIT_STATE) in setOf(CreditState.CONSUMED, CreditState.BURNED) },
             activeStudents = active.size,
             remainingCredits = remaining.values.sum(),
@@ -430,7 +431,8 @@ class CreditService(
     /** Ders yapıldı: rezerve haklar kullanılır, paketsiz kalanlar için paket aranır. */
     fun onCompleted(tx: DSLContext, sessionIds: Collection<UUID>) {
         if (sessionIds.isEmpty()) return
-        val rows = participants(tx, sessionIds)
+        // Grup dersinden ayrılan veya gelmeyenin hakkı "kullanıldı"ya çevrilmez.
+        val rows = participants(tx, sessionIds).filter { it.status !in ABSENT }
         for (p in rows.filter { it.state == CreditState.RESERVED || it.state == CreditState.BURNED }) {
             setState(tx, p.sessionId, p.studentId, CreditState.CONSUMED, p.packageId)
             ledger(tx, p.packageId!!, p.sessionId, LedgerKind.CONSUME, 0, null, null)
@@ -442,10 +444,21 @@ class CreditService(
      * Dersler iptal edildi. Öğrencinin hocanın süresi içinde yaptığı geç iptalde (hoca öyle ayarladıysa) hak yanar,
      * diğer durumlarda iade edilir ve sıradaki paketsiz derse aktarılır.
      */
-    fun onCancelled(tx: DSLContext, sessionIds: Collection<UUID>, cancelledBy: UUID, burnAllowed: Boolean = true) {
+    fun onCancelled(
+        tx: DSLContext,
+        sessionIds: Collection<UUID>,
+        cancelledBy: UUID,
+        burnAllowed: Boolean = true,
+        /** Sadece bu öğrencinin hakkı (grup dersinden ayrılma). */
+        only: UUID? = null,
+        /** Dokunulmayacak (ders, öğrenci) çiftleri. */
+        skip: Set<kotlin.Pair<UUID, UUID>> = emptySet(),
+    ) {
         if (sessionIds.isEmpty()) return
         val sessions = tx.selectFrom(SESSIONS).where(SESSIONS.ID.`in`(sessionIds)).fetch().associateBy { it.id }
-        val rows = participants(tx, sessionIds).filter { it.state != CreditState.NONE }
+        val rows = participants(tx, sessionIds).filter {
+            it.state != CreditState.NONE && (only == null || it.studentId == only) && (it.sessionId to it.studentId) !in skip
+        }
         val policies = mutableMapOf<UUID, CreditPolicy>()
         for (p in rows) {
             val session = sessions.getValue(p.sessionId)
@@ -463,9 +476,11 @@ class CreditService(
     }
 
     /** Öğrenci derse gelmedi: hocanın kuralına göre hak yanar veya iade edilir. */
-    fun onNoShow(tx: DSLContext, sessionId: UUID, trainerId: UUID) {
+    fun onNoShow(tx: DSLContext, sessionId: UUID, trainerId: UUID, only: UUID? = null) {
         val policy = policy(trainerId, tx)
-        val rows = participants(tx, listOf(sessionId)).filter { it.state != CreditState.NONE }
+        val rows = participants(tx, listOf(sessionId)).filter {
+            it.state != CreditState.NONE && it.status != "cancelled" && (only == null || it.studentId == only)
+        }
         for (p in rows) {
             if (policy.noShowBurns) {
                 if (p.state != CreditState.BURNED) {
@@ -493,13 +508,14 @@ class CreditService(
         val relationshipId: UUID?,
         val packageId: UUID?,
         val state: String,
+        val status: String,
     )
 
     private fun participants(tx: DSLContext, sessionIds: Collection<UUID>): List<Participant> =
         tx.selectFrom(SESSION_PARTICIPANTS)
             .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(sessionIds))
             .forUpdate()
-            .fetch { Participant(it.sessionId, it.studentId, it.relationshipId, it.packageId, it.creditState) }
+            .fetch { Participant(it.sessionId, it.studentId, it.relationshipId, it.packageId, it.creditState, it.status) }
 
     private fun allocateLocked(tx: DSLContext, relationshipId: UUID, actorId: UUID?) {
         // Süresi dolmuş paket de son kullanma tarihinden önceki dersleri karşılayabilir; tarih kontrolü ders bazında yapılır.
@@ -519,6 +535,7 @@ class CreditService(
             .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
             .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
             .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.NONE))
+            .and(SESSION_PARTICIPANTS.STATUS.notIn(ABSENT))
             .and(SESSIONS.STATUS.`in`(STATUS_SCHEDULED, STATUS_COMPLETED))
             .and(SESSIONS.STARTS_AT.ge(pools.minOf { it.from }.atStartOfDay(zone).toOffsetDateTime()))
             .orderBy(SESSIONS.STARTS_AT)
@@ -661,6 +678,8 @@ class CreditService(
         const val MAX_CANCEL_WINDOW_HOURS = 168
         const val MAX_PACKAGE_CREDITS = 500
         const val HISTORY_LIMIT = 100
+        /** Derse katılmayan katılımcı durumları. */
+        private val ABSENT = listOf("cancelled", "no_show")
         private const val STATUS_SCHEDULED = "scheduled"
         private const val STATUS_COMPLETED = "completed"
     }
