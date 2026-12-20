@@ -74,7 +74,7 @@ class TestApp : AutoCloseable {
     private val app: Javalin
     private val http = HttpClient.newHttpClient()
     private val mapper = objectMapper()
-    private val baseUrl: String
+    val baseUrl: String
 
     init {
         database = Database(TestDatabase.config, maxPoolSize = 4)

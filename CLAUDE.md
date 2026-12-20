@@ -68,6 +68,7 @@ Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajlar�
 - Onaylı ders paketin son kullanma tarihinden sonraya taşınırsa ayrılan hak iade edilip yeni tarihe göre yeniden ayrılır.
 - Yanıtlanmadan biten birebir isteği hoca `attendance` ile "yapıldı" işleyebilir (hak düşer, öğrenciye bildirim; "gelmedi" yok).
 - Bitiş saati geçen ders isteği ya da grup daveti yanıtlanamaz (409 `expired`, `canRespond` false); seride yalnızca gelecek tekrarlar kabul edilir.
+- Herkese açık sayfalar (`web/PublicPages.kt`, oturum gerekmez): `/privacy` (metin `src/main/resources/privacy.json`, pt-mobile `src/lib/privacy.ts`'ten dışa aktarılır; metin değişince yeniden alınmalı), `/delete-account`, `/invite/{kod}` (uygulamayı `ptapp://invite/KOD` ile açar). Köşeli parantezli yerler `CONTROLLER_NAME`, `CONTROLLER_ADDRESS`, `CONTACT_EMAIL`, `HOSTING_PROVIDER` ortam değişkenleriyle dolar; mağaza düğmeleri `PLAY_STORE_URL`, `APP_STORE_URL` ile.
 - Hak şartı: hoca herhangi bir öğrencisine paket girmişse (`trainerUsesPackages`), ders tarihi için boşta hakkı olmayan öğrenci ders isteyemez (409 `no_credit`; onay bekleyen istekler de sayılır, 409 `pending_requests`). Hocanın eklediği dersi ya da grup davetini kabul edebilir (hocaya uygulamada uyarı); hoca kısıtlanmaz; hoca hiç paket girmemişse kısıt yok.
 - Sonraki aşama (yazılmadı): öğrencinin kendisinin katıldığı kontenjanlı açık ders ve duyurusu, haftalık grup dersi, salonun açtığı ders, ayrı grup paketi.
 - Deneme dersi: veri modeli destekler (relationship_id null olabilir), arayüzde yok.

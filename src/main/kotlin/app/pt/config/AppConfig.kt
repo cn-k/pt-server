@@ -22,6 +22,8 @@ data class AppConfig(
     val inviteLinkBase: String,
     /** Expo hesabında push güvenliği açıksa gerekir; boşsa bildirimler anahtarsız gönderilir. */
     val expoAccessToken: String? = null,
+    /** Herkese açık sayfalarda görünen bilgiler (gizlilik, hesap silme, davet). */
+    val publicInfo: app.pt.web.PublicInfo = app.pt.web.PublicInfo(),
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -54,6 +56,14 @@ data class AppConfig(
                 firebaseCredentials = env["FIREBASE_CREDENTIALS"],
                 inviteLinkBase = env["INVITE_LINK_BASE"] ?: "ptapp://invite",
                 expoAccessToken = env["EXPO_ACCESS_TOKEN"]?.takeIf { it.isNotBlank() },
+                publicInfo = app.pt.web.PublicInfo(
+                    controllerName = env["CONTROLLER_NAME"]?.takeIf { it.isNotBlank() },
+                    controllerAddress = env["CONTROLLER_ADDRESS"]?.takeIf { it.isNotBlank() },
+                    contactEmail = env["CONTACT_EMAIL"]?.takeIf { it.isNotBlank() },
+                    hostingProvider = env["HOSTING_PROVIDER"]?.takeIf { it.isNotBlank() },
+                    playStoreUrl = env["PLAY_STORE_URL"]?.takeIf { it.isNotBlank() },
+                    appStoreUrl = env["APP_STORE_URL"]?.takeIf { it.isNotBlank() },
+                ),
             )
         }
     }

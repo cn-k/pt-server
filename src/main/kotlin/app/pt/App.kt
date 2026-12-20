@@ -100,6 +100,7 @@ class ApiServer(
     private val availability: AvailabilityService,
     private val accounts: AccountService,
     private val notifications: NotificationService,
+    private val publicPages: app.pt.web.PublicPages = app.pt.web.PublicPages(app.pt.web.PublicInfo()),
 ) {
     fun create(): Javalin {
         return Javalin.create { cfg ->
@@ -118,6 +119,8 @@ class ApiServer(
             ctx.attribute(PRINCIPAL_ATTR, principal)
             ctx.attribute(USER_ATTR, users.ensure(principal))
         }
+
+        publicPages.register(app)
 
         app.get("/health") { ctx ->
             dsl.selectOne().fetch()
