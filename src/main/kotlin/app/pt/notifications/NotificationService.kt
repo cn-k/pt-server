@@ -258,7 +258,7 @@ class NotificationService(
             tx.select(app.pt.db.generated.Tables.SESSION_PARTICIPANTS.STUDENT_ID)
                 .from(app.pt.db.generated.Tables.SESSION_PARTICIPANTS)
                 .where(app.pt.db.generated.Tables.SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
-                .and(app.pt.db.generated.Tables.SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
+                .and(app.pt.db.generated.Tables.SESSION_PARTICIPANTS.STATUS.notIn("cancelled", "invited"))
                 .fetch(app.pt.db.generated.Tables.SESSION_PARTICIPANTS.STUDENT_ID)
     }
 }

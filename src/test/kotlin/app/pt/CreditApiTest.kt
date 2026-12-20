@@ -200,13 +200,73 @@ class CreditApiTest {
         addPackage(p, 1)
         val start = nextMondayAt(7)
         val first = scheduled(p, start).single()["id"].asText()
-        val second = scheduled(p, start.plusDays(1)).single()["id"].asText()
+        // Hakkı kalmayan öğrenci isteyemez; ikinci dersi hoca ekler.
+        val added = t.post(
+            "/api/sessions", p.trainer,
+            mapOf("relationshipId" to p.relId, "startsAt" to start.plusDays(1).toOffsetDateTime().toString()),
+        )
+        val second = added.body[0]["id"].asText()
+        assertEquals(200, t.post("/api/sessions/$second/respond", p.student, mapOf("accept" to true)).status)
         assertEquals("none", session(second, p.student)["creditState"].asText())
 
         t.clock.now = start.plusMinutes(30).toInstant()
         val r = t.post("/api/sessions/$first/attendance", p.trainer, mapOf("attended" to false))
         assertEquals("none", r.body["creditState"].asText())
         assertEquals("reserved", session(second, p.student)["creditState"].asText())
+    }
+
+    @Test
+    fun `saati gecmis istek yanitlanamaz ve hak dusmez`() {
+        val p = pair()
+        addPackage(p, 2)
+        val start = nextMondayAt(7)
+        val body = mapOf("relationshipId" to p.relId, "startsAt" to start.toOffsetDateTime().toString())
+        val id = t.post("/api/sessions", p.student, body).body[0]["id"].asText()
+
+        // Ders sürerken hâlâ yanıtlanabilir, bitince yanıtlanamaz.
+        t.clock.now = start.plusMinutes(5).toInstant()
+        assertEquals(true, session(id, p.trainer)["canRespond"].asBoolean())
+        t.clock.now = start.plusMinutes(61).toInstant()
+        assertEquals(false, session(id, p.trainer)["canRespond"].asBoolean())
+        val res = t.post("/api/sessions/$id/respond", p.trainer, mapOf("accept" to true))
+        assertEquals("expired", res.body["error"]["code"].asText())
+        assertEquals("requested", session(id, p.trainer)["status"].asText())
+    }
+
+    @Test
+    fun `suresi dolan istegi hoca yapildi olarak isleyebilir, gelmedi olarak isleyemez`() {
+        val p = pair()
+        addPackage(p, 2)
+        val start = nextMondayAt(7)
+        val body = mapOf("relationshipId" to p.relId, "startsAt" to start.toOffsetDateTime().toString())
+        val id = t.post("/api/sessions", p.trainer, body).body[0]["id"].asText()
+        val path = "/api/sessions/$id/attendance"
+
+        t.clock.now = start.plusMinutes(30).toInstant()
+        assertEquals(409, t.post(path, p.trainer, mapOf("attended" to true)).status)
+        t.clock.now = start.plusMinutes(61).toInstant()
+        assertEquals(true, session(id, p.trainer)["canMarkAttendance"].asBoolean())
+        assertEquals(409, t.post(path, p.trainer, mapOf("attended" to false)).status)
+        assertEquals(403, t.post(path, p.student, mapOf("attended" to true)).status)
+
+        val done = t.post(path, p.trainer, mapOf("attended" to true))
+        assertEquals("completed", done.body["status"].asText())
+        assertEquals("consumed", done.body["creditState"].asText())
+    }
+
+    @Test
+    fun `ders paketin bitis tarihinden sonraya tasinirsa hak o paketten ayrilmaz`() {
+        val p = pair()
+        val start = nextMondayAt(7)
+        addPackage(p, 2, mapOf("expiresOn" to start.toLocalDate().plusDays(2).toString()))
+        val id = scheduled(p, start).single()["id"].asText()
+        assertEquals("reserved", session(id, p.student)["creditState"].asText())
+
+        val later = start.plusDays(7).toOffsetDateTime().toString()
+        assertEquals(200, t.post("/api/sessions/$id/reschedule", p.trainer, mapOf("startsAt" to later)).status)
+        val body = mapOf("accept" to true, "startsAt" to later)
+        assertEquals(200, t.post("/api/sessions/$id/reschedule/respond", p.student, body).status)
+        assertEquals("none", session(id, p.student)["creditState"].asText())
     }
 
     @Test

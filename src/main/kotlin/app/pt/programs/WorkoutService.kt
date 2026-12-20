@@ -189,7 +189,7 @@ class WorkoutService(
     }
 
     /** Derse özel antrenmanın sonuna egzersiz ekler. Programın kendisi değişmez. */
-    fun addExercise(me: User, sessionId: UUID, body: ProgramExerciseInput, studentId: UUID? = null): WorkoutEnvelope {
+    fun addExercise(me: User, sessionId: UUID, body: ProgramExerciseInput, studentId: UUID? = null, allStudents: Boolean = false): WorkoutEnvelope {
         val (access, workoutId) = requireExerciseEditor(me, sessionId, studentId)
         val exerciseId = body.exerciseId ?: throw badRequest("invalid_exercise", "Egzersiz seçilmeli")
         val allowed = dsl.fetchExists(
@@ -199,55 +199,76 @@ class WorkoutService(
         if (!allowed) throw badRequest("invalid_exercise", "Egzersiz bulunamadı")
         validateTargets(body.sets, body.targetReps, body.targetWeightKg, body.targetSeconds)
         val notes = validNotes(body.notes)
-        val count = dsl.fetchCount(SESSION_WORKOUT_EXERCISES, SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(workoutId))
-        if (count >= MAX_EXERCISES) throw badRequest("too_many_exercises", "Bir antrenmanda en fazla $MAX_EXERCISES egzersiz olabilir")
-        dsl.insertInto(SESSION_WORKOUT_EXERCISES)
-            .set(SESSION_WORKOUT_EXERCISES.ID, UUID.randomUUID())
-            .set(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID, workoutId)
-            .set(SESSION_WORKOUT_EXERCISES.EXERCISE_ID, exerciseId)
-            .set(SESSION_WORKOUT_EXERCISES.POSITION, count + 1)
-            .set(SESSION_WORKOUT_EXERCISES.SETS_COUNT, body.sets)
-            .set(SESSION_WORKOUT_EXERCISES.TARGET_REPS, body.targetReps)
-            .set(SESSION_WORKOUT_EXERCISES.TARGET_WEIGHT_KG, body.targetWeightKg)
-            .set(SESSION_WORKOUT_EXERCISES.TARGET_SECONDS, body.targetSeconds)
-            .set(SESSION_WORKOUT_EXERCISES.NOTES, notes)
-            .execute()
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            fun count(id: UUID) = tx.fetchCount(SESSION_WORKOUT_EXERCISES, SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(id))
+            if (count(workoutId) >= MAX_EXERCISES) {
+                throw badRequest("too_many_exercises", "Bir antrenmanda en fazla $MAX_EXERCISES egzersiz olabilir")
+            }
+            val peers = if (allStudents) peerWorkouts(tx, access, workoutId) else emptyList()
+            for (target in listOf(workoutId) + peers) {
+                val size = count(target)
+                if (size >= MAX_EXERCISES) continue
+                tx.insertInto(SESSION_WORKOUT_EXERCISES)
+                    .set(SESSION_WORKOUT_EXERCISES.ID, UUID.randomUUID())
+                    .set(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID, target)
+                    .set(SESSION_WORKOUT_EXERCISES.EXERCISE_ID, exerciseId)
+                    .set(SESSION_WORKOUT_EXERCISES.POSITION, size + 1)
+                    .set(SESSION_WORKOUT_EXERCISES.SETS_COUNT, body.sets)
+                    .set(SESSION_WORKOUT_EXERCISES.TARGET_REPS, body.targetReps)
+                    .set(SESSION_WORKOUT_EXERCISES.TARGET_WEIGHT_KG, body.targetWeightKg)
+                    .set(SESSION_WORKOUT_EXERCISES.TARGET_SECONDS, body.targetSeconds)
+                    .set(SESSION_WORKOUT_EXERCISES.NOTES, notes)
+                    .execute()
+            }
+        }
         return WorkoutEnvelope(load(access))
     }
 
     /** Derse özel egzersizin set sayısını, hedeflerini ve notunu değiştirir. */
-    fun updateExercise(me: User, sessionId: UUID, workoutExerciseId: UUID, body: WorkoutExerciseUpdate, studentId: UUID? = null): WorkoutEnvelope {
+    fun updateExercise(me: User, sessionId: UUID, workoutExerciseId: UUID, body: WorkoutExerciseUpdate, studentId: UUID? = null, allStudents: Boolean = false): WorkoutEnvelope {
         val (access, workoutId) = requireExerciseEditor(me, sessionId, studentId)
         requireExerciseIn(workoutId, workoutExerciseId)
         validateTargets(body.sets, body.targetReps, body.targetWeightKg, body.targetSeconds)
-        dsl.update(SESSION_WORKOUT_EXERCISES)
-            .set(SESSION_WORKOUT_EXERCISES.SETS_COUNT, body.sets)
-            .set(SESSION_WORKOUT_EXERCISES.TARGET_REPS, body.targetReps)
-            .set(SESSION_WORKOUT_EXERCISES.TARGET_WEIGHT_KG, body.targetWeightKg)
-            .set(SESSION_WORKOUT_EXERCISES.TARGET_SECONDS, body.targetSeconds)
-            .set(SESSION_WORKOUT_EXERCISES.NOTES, validNotes(body.notes))
-            .where(SESSION_WORKOUT_EXERCISES.ID.eq(workoutExerciseId))
-            .execute()
+        val notes = validNotes(body.notes)
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val targets = targetsOf(tx, access, workoutId, workoutExerciseId, allStudents).map { it.second }
+            tx.update(SESSION_WORKOUT_EXERCISES)
+                .set(SESSION_WORKOUT_EXERCISES.SETS_COUNT, body.sets)
+                .set(SESSION_WORKOUT_EXERCISES.TARGET_REPS, body.targetReps)
+                .set(SESSION_WORKOUT_EXERCISES.TARGET_WEIGHT_KG, body.targetWeightKg)
+                .set(SESSION_WORKOUT_EXERCISES.TARGET_SECONDS, body.targetSeconds)
+                .set(SESSION_WORKOUT_EXERCISES.NOTES, notes)
+                .where(SESSION_WORKOUT_EXERCISES.ID.`in`(targets))
+                .execute()
+        }
         return WorkoutEnvelope(load(access))
     }
 
     /** Derse özel egzersizi çıkarır; seti girilmişse kayıt kaybolmasın diye reddedilir. */
-    fun removeExercise(me: User, sessionId: UUID, workoutExerciseId: UUID, studentId: UUID? = null): WorkoutEnvelope {
+    fun removeExercise(me: User, sessionId: UUID, workoutExerciseId: UUID, studentId: UUID? = null, allStudents: Boolean = false): WorkoutEnvelope {
         val (access, workoutId) = requireExerciseEditor(me, sessionId, studentId)
         requireExerciseIn(workoutId, workoutExerciseId)
-        if (dsl.fetchExists(dsl.selectFrom(LOGGED_SETS).where(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(workoutExerciseId)))) {
+        fun logged(tx: DSLContext, id: UUID) =
+            tx.fetchExists(tx.selectFrom(LOGGED_SETS).where(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(id)))
+        if (logged(dsl, workoutExerciseId)) {
             throw conflict("has_logged_sets", "Bu egzersize set girilmiş. Çıkarmak için önce setleri silin.")
         }
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
-            tx.deleteFrom(SESSION_WORKOUT_EXERCISES).where(SESSION_WORKOUT_EXERCISES.ID.eq(workoutExerciseId)).execute()
-            renumber(tx, workoutId, orderedIds(tx, workoutId))
+            // Başka öğrencide seti girilmişse onunki kalır.
+            for ((target, id) in targetsOf(tx, access, workoutId, workoutExerciseId, allStudents)) {
+                if (logged(tx, id)) continue
+                tx.deleteFrom(SESSION_WORKOUT_EXERCISES).where(SESSION_WORKOUT_EXERCISES.ID.eq(id)).execute()
+                renumber(tx, target, orderedIds(tx, target))
+            }
         }
         return WorkoutEnvelope(load(access))
     }
 
     /** Egzersizi bir üste veya bir alta taşır; uçtaysa bir şey değişmez. */
-    fun moveExercise(me: User, sessionId: UUID, workoutExerciseId: UUID, body: MoveExerciseRequest, studentId: UUID? = null): WorkoutEnvelope {
+    fun moveExercise(me: User, sessionId: UUID, workoutExerciseId: UUID, body: MoveExerciseRequest, studentId: UUID? = null, allStudents: Boolean = false): WorkoutEnvelope {
         val (access, workoutId) = requireExerciseEditor(me, sessionId, studentId)
         requireExerciseIn(workoutId, workoutExerciseId)
         val step = when (body.direction) {
@@ -257,12 +278,14 @@ class WorkoutService(
         }
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
-            val ids = orderedIds(tx, workoutId).toMutableList()
-            val i = ids.indexOf(workoutExerciseId)
-            val j = i + step
-            if (j in ids.indices) {
-                ids[i] = ids[j].also { ids[j] = ids[i] }
-                renumber(tx, workoutId, ids)
+            for ((target, id) in targetsOf(tx, access, workoutId, workoutExerciseId, allStudents)) {
+                val ids = orderedIds(tx, target).toMutableList()
+                val i = ids.indexOf(id)
+                val j = i + step
+                if (j in ids.indices) {
+                    ids[i] = ids[j].also { ids[j] = ids[i] }
+                    renumber(tx, target, ids)
+                }
             }
         }
         return WorkoutEnvelope(load(access))
@@ -362,7 +385,7 @@ class WorkoutService(
     }
 
     private fun logLock(access: Access): String? = when {
-        access.session.status !in LOGGABLE || (!access.isTrainer && access.participantStatus == "cancelled") -> "status"
+        access.session.status !in LOGGABLE || (!access.isTrainer && access.participantStatus in setOf("cancelled", "invited")) -> "status"
         access.isTrainer -> null
         access.setPermission == SetPermission.DENY -> "denied"
         studentDeadlinePassed(access.session) -> "expired"
@@ -436,6 +459,42 @@ class WorkoutService(
             .and(SESSION_WORKOUTS.STUDENT_ID.eq(access.studentId))
             .fetchOne(SESSION_WORKOUTS.ID) ?: throw notFound("Bu derste antrenman yok")
         return access to workoutId
+    }
+
+    /** Grup dersindeki diğer aktif katılımcıların antrenmanları. */
+    private fun peerWorkouts(tx: DSLContext, access: Access, workoutId: UUID): List<UUID> =
+        tx.select(SESSION_WORKOUTS.ID)
+            .from(SESSION_WORKOUTS)
+            .join(SESSION_PARTICIPANTS).on(
+                SESSION_PARTICIPANTS.SESSION_ID.eq(SESSION_WORKOUTS.SESSION_ID)
+                    .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(SESSION_WORKOUTS.STUDENT_ID)),
+            )
+            .leftJoin(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+            .where(SESSION_WORKOUTS.SESSION_ID.eq(access.session.id))
+            .and(SESSION_WORKOUTS.ID.ne(workoutId))
+            .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
+            .and(RELATIONSHIPS.STATUS.isNull.or(RELATIONSHIPS.STATUS.eq(RelationshipStatus.ACTIVE)))
+            .fetch(SESSION_WORKOUTS.ID)
+
+    /**
+     * Değişikliğin uygulanacağı (antrenman, egzersiz satırı) çiftleri. Herkese uygulanırken diğerlerinde aynı hareket
+     * aranır (antrenmanda iki kez varsa sırasıyla eşlenir); o hareketi olmayan atlanır.
+     */
+    private fun targetsOf(
+        tx: DSLContext, access: Access, workoutId: UUID, workoutExerciseId: UUID, allStudents: Boolean,
+    ): List<kotlin.Pair<UUID, UUID>> {
+        val own = listOf(workoutId to workoutExerciseId)
+        if (!allStudents) return own
+        val exerciseId = tx.select(SESSION_WORKOUT_EXERCISES.EXERCISE_ID).from(SESSION_WORKOUT_EXERCISES)
+            .where(SESSION_WORKOUT_EXERCISES.ID.eq(workoutExerciseId))
+            .fetchSingle(SESSION_WORKOUT_EXERCISES.EXERCISE_ID)
+        fun same(id: UUID): List<UUID> = tx.select(SESSION_WORKOUT_EXERCISES.ID).from(SESSION_WORKOUT_EXERCISES)
+            .where(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(id))
+            .and(SESSION_WORKOUT_EXERCISES.EXERCISE_ID.eq(exerciseId))
+            .orderBy(SESSION_WORKOUT_EXERCISES.POSITION, SESSION_WORKOUT_EXERCISES.ID)
+            .fetch(SESSION_WORKOUT_EXERCISES.ID)
+        val occurrence = same(workoutId).indexOf(workoutExerciseId)
+        return own + peerWorkouts(tx, access, workoutId).mapNotNull { peer -> same(peer).getOrNull(occurrence)?.let { peer to it } }
     }
 
     private fun requireExerciseIn(workoutId: UUID, workoutExerciseId: UUID) {

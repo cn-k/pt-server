@@ -62,10 +62,16 @@ class GroupSessionApiTest {
         mapOf("relationshipIds" to listOf(g.a.relId, g.b.relId), "startsAt" to at.toOffsetDateTime().toString()),
     )
 
-    private fun lesson(g: Group, at: ZonedDateTime): String {
+    private fun answer(id: String, s: Student, accept: Boolean) =
+        t.post("/api/sessions/$id/respond", s.email, mapOf("accept" to accept))
+
+    /** Ders oluşturulur ve varsayılan olarak iki öğrenci de kabul eder. */
+    private fun lesson(g: Group, at: ZonedDateTime, accept: Boolean = true): String {
         val res = create(g, at)
         assertEquals(201, res.status, res.body.toString())
-        return res.body[0]["id"].asText()
+        val id = res.body[0]["id"].asText()
+        if (accept) listOf(g.a, g.b).forEach { assertEquals(200, answer(id, it, true).status) }
+        return id
     }
 
     private fun session(id: String, who: String) = t.get("/api/sessions/$id", who).body
@@ -73,7 +79,7 @@ class GroupSessionApiTest {
     private fun participant(view: JsonNode, s: Student) = view["participants"].single { it["userId"].asText() == s.userId }
 
     @Test
-    fun `grup dersi dogrudan planlanir, herkesten bir hak duser, ogrenci digerini gormez`() {
+    fun `kabul eden herkesten bir hak duser, ogrenci digerini gormez`() {
         val g = group()
         val id = lesson(g, monday(10))
 
@@ -124,12 +130,38 @@ class GroupSessionApiTest {
     }
 
     @Test
-    fun `iptal suresi icinde eklenen derste hak yanmaz`() {
+    fun `davet ogrenci bazinda yanitlanir, hak sadece kabul edenden ayrilir`() {
         val g = group()
-        t.clock.now = monday(10).minusHours(2).toInstant()
-        val id = lesson(g, monday(10))
-        assertEquals(false, session(id, g.a.email)["lateCancelBurnsCredit"].asBoolean())
-        assertEquals(200, t.post("/api/sessions/$id/cancel", g.a.email, emptyMap<String, Any>()).status)
+        val id = lesson(g, monday(10), accept = false)
+        assertEquals("invited", participant(session(id, g.trainer), g.a)["status"].asText())
+        assertTrue(session(id, g.a.email)["canRespond"].asBoolean())
+        assertEquals(false, session(id, g.trainer)["canRespond"].asBoolean())
+        assertEquals(5, remaining(g, g.a))
+
+        assertEquals(200, answer(id, g.a, true).status)
+        assertEquals(409, answer(id, g.a, true).status)
+        assertEquals(4, remaining(g, g.a))
+        assertEquals(5, remaining(g, g.b))
+
+        // Yanıtlamayanın hakkı ders bitince de düşmez; hoca "Geldi" derse düşer.
+        t.clock.now = monday(12).toInstant()
+        t.sessions.completePastSessions()
+        assertEquals(5, remaining(g, g.b))
+        assertEquals("cancelled", session(id, g.b.email)["status"].asText())
+        val mark = mapOf("attended" to true, "studentId" to g.b.userId)
+        assertEquals(409, t.post("/api/sessions/$id/attendance", g.trainer, mark + ("attended" to false)).status)
+        assertEquals(200, t.post("/api/sessions/$id/attendance", g.trainer, mark).status)
+        assertEquals(4, remaining(g, g.b))
+    }
+
+    @Test
+    fun `herkes reddederse ders iptal olur`() {
+        val g = group()
+        val id = lesson(g, monday(10), accept = false)
+        assertEquals(200, answer(id, g.a, false).status)
+        assertEquals("scheduled", session(id, g.trainer)["status"].asText())
+        assertEquals(200, answer(id, g.b, false).status)
+        assertEquals("cancelled", session(id, g.trainer)["status"].asText())
         assertEquals(5, remaining(g, g.a))
     }
 
@@ -155,7 +187,7 @@ class GroupSessionApiTest {
     }
 
     @Test
-    fun `hoca saati onaysiz degistirir`() {
+    fun `saat degisince herkesten yeniden onay istenir, hak iade edilir`() {
         val g = group()
         val id = lesson(g, monday(10))
         val move = mapOf("startsAt" to monday(14).toOffsetDateTime().toString())
@@ -164,6 +196,9 @@ class GroupSessionApiTest {
         val view = session(id, g.a.email)
         assertTrue(view["startsAt"].asText().contains("T14:00"))
         assertTrue(view["proposedStartsAt"].isNull)
+        assertTrue(view["canRespond"].asBoolean())
+        assertEquals(5, remaining(g, g.a))
+        assertEquals(5, remaining(g, g.b))
     }
 
     @Test
@@ -196,6 +231,91 @@ class GroupSessionApiTest {
         fun exercises(s: Student) = t.get("/api/relationships/${s.relId}/progress", g.trainer).body["exercises"].size()
         assertEquals(1, exercises(g.a))
         assertEquals(0, exercises(g.b))
+    }
+
+    @Test
+    fun `hareket degisikligi herkese veya tek ogrenciye uygulanir`() {
+        val g = group()
+        val id = lesson(g, monday(10))
+        val path = "/api/sessions/$id/workout"
+        assertEquals(200, t.put(path, g.trainer, mapOf("empty" to true, "allStudents" to true)).status)
+        val exercises = t.get("/api/exercises", g.trainer).body.filter { it["measureType"].asText() == "weight_reps" }
+        val (first, second) = exercises.map { it["id"].asText() }
+        val forA = "studentId=${g.a.userId}"
+        val everyone = "$forA&allStudents=true"
+        fun of(s: Student) = t.get("$path?studentId=${s.userId}", g.trainer).body["workout"]["exercises"]
+        fun names(s: Student) = of(s).map { it["exercise"]["id"].asText() }
+
+        for (e in listOf(first, second)) {
+            assertEquals(200, t.post("$path/exercises?$everyone", g.trainer, mapOf("exerciseId" to e, "sets" to 3)).status)
+        }
+        assertEquals(listOf(first, second), names(g.b))
+
+        val row = of(g.a)[0]["id"].asText()
+        assertEquals(200, t.put("$path/exercises/$row?$everyone", g.trainer, mapOf("sets" to 5)).status)
+        assertEquals(5, of(g.b)[0]["sets"].asInt())
+        assertEquals(200, t.put("$path/exercises/$row?$forA", g.trainer, mapOf("sets" to 2)).status)
+        assertEquals(5, of(g.b)[0]["sets"].asInt())
+
+        assertEquals(200, t.post("$path/exercises/$row/move?$everyone", g.trainer, mapOf("direction" to "down")).status)
+        assertEquals(listOf(second, first), names(g.b))
+
+        // Başka öğrencide seti girilmiş hareket onda kalır.
+        val bRow = of(g.b)[1]["id"].asText()
+        assertEquals(200, t.put("$path/exercises/$bRow/sets/1", g.b.email, mapOf("weightKg" to 20, "reps" to 5)).status)
+        assertEquals(200, t.delete("$path/exercises/$row?$everyone", g.trainer).status)
+        assertEquals(listOf(second), names(g.a))
+        assertEquals(listOf(second, first), names(g.b))
+    }
+
+    @Test
+    fun `hakki kalmayan ogrenci ders isteyemez ama hocanin davetini kabul edebilir`() {
+        val g = group()
+        val packageId = t.get("/api/relationships/${g.a.relId}/credits", g.trainer).body["packages"][0]["id"].asText()
+        fun request(at: ZonedDateTime, who: String = g.a.email) =
+            t.post("/api/sessions", who, mapOf("relationshipId" to g.a.relId, "startsAt" to at.toOffsetDateTime().toString()))
+        fun adjust(amount: Int) = assertEquals(200, t.post("/api/packages/$packageId/adjust", g.trainer, mapOf("amount" to amount)).status)
+
+        adjust(-4)
+        // 1 hak: bir bekleyen istek olur, ikincisi olmaz.
+        assertEquals(201, request(monday(10)).status)
+        assertEquals("pending_requests", request(monday(12)).body["error"]["code"].asText())
+
+        adjust(-1)
+        assertEquals("no_credit", request(monday(14)).body["error"]["code"].asText())
+        val invite = lesson(g, monday(16), accept = false)
+        assertEquals(200, answer(invite, g.a, true).status)
+        assertEquals("none", participant(session(invite, g.trainer), g.a)["creditState"].asText())
+        // Hoca paket kullanıyorsa hiç paketi olmayan öğrenci de isteyemez.
+        val freshEmail = "paketsiz$counter@ornek.com"
+        val code = t.createInvite(g.trainer).body["code"].asText()
+        val freshRel = t.post("/api/invites/accept", freshEmail, mapOf("code" to code)).body["id"].asText()
+        val body = mapOf("relationshipId" to freshRel, "startsAt" to monday(20).toOffsetDateTime().toString())
+        assertEquals("no_credit", t.post("/api/sessions", freshEmail, body).body["error"]["code"].asText())
+        // Hoca kısıtlanmaz.
+        assertEquals(201, request(monday(18), who = g.trainer).status)
+    }
+
+    @Test
+    fun `hoca ogrenci cikarir ve yeniden davet eder`() {
+        val g = group()
+        val id = lesson(g, monday(10))
+        val path = "/api/sessions/$id/participants"
+        assertEquals(403, t.delete("$path/${g.b.userId}", g.a.email).status)
+        assertEquals(200, t.delete("$path/${g.b.userId}", g.trainer).status)
+        assertEquals("cancelled", participant(session(id, g.trainer), g.b)["status"].asText())
+        assertEquals(5, remaining(g, g.b))
+
+        val again = mapOf("relationshipId" to g.b.relId)
+        assertEquals(200, t.post(path, g.trainer, again).status)
+        assertEquals(409, t.post(path, g.trainer, again).status)
+        assertTrue(session(id, g.b.email)["canRespond"].asBoolean())
+        assertEquals(200, answer(id, g.b, true).status)
+        assertEquals(4, remaining(g, g.b))
+
+        assertEquals(200, t.delete("$path/${g.a.userId}", g.trainer).status)
+        assertEquals(200, t.delete("$path/${g.b.userId}", g.trainer).status)
+        assertEquals("cancelled", session(id, g.trainer)["status"].asText())
     }
 
     @Test

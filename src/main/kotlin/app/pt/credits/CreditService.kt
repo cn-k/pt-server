@@ -244,6 +244,7 @@ class CreditService(
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .where(SESSIONS.TRAINER_ID.eq(me.id))
             .and(SESSIONS.STARTS_AT.ge(start)).and(SESSIONS.STARTS_AT.lt(end))
+            .and(SESSION_PARTICIPANTS.STATUS.ne("invited"))
             .and(
                 SESSIONS.STATUS.eq(STATUS_COMPLETED)
                     .or(SESSION_PARTICIPANTS.CREDIT_STATE.`in`(CreditState.CONSUMED, CreditState.BURNED)),
@@ -287,6 +288,31 @@ class CreditService(
                 ?.sumOf { it.remaining }
         }.filterValues { it != null }.mapValues { it.value!! }
     }
+
+    /**
+     * [date] tarihindeki bir ders için boşta kalan hak. Hoca hiçbir öğrencisine paket girmemişse null:
+     * paket kullanmıyor demektir, kısıtlama yapılmaz.
+     */
+    fun freeCredits(tx: DSLContext, relationshipId: UUID, date: LocalDate): Int? {
+        val packages = packageViews(tx, relationshipId)
+        if (packages.isEmpty()) {
+            val trainerId = tx.select(RELATIONSHIPS.TRAINER_ID).from(RELATIONSHIPS)
+                .where(RELATIONSHIPS.ID.eq(relationshipId))
+                .fetchSingle(RELATIONSHIPS.TRAINER_ID)!!
+            return if (trainerId in trainersUsingPackages(tx, listOf(trainerId))) 0 else null
+        }
+        return packages
+            .filter { it.status == PackageStatus.ACTIVE && it.expiresOn?.isBefore(date) != true }
+            .sumOf { it.remaining.coerceAtLeast(0) }
+    }
+
+    /** Verilen hocalardan herhangi bir öğrencisine paket girmiş olanlar. */
+    fun trainersUsingPackages(tx: DSLContext, trainerIds: Collection<UUID>): Set<UUID> =
+        tx.selectDistinct(RELATIONSHIPS.TRAINER_ID)
+            .from(PACKAGES)
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(PACKAGES.RELATIONSHIP_ID))
+            .where(RELATIONSHIPS.TRAINER_ID.`in`(trainerIds))
+            .fetchSet(RELATIONSHIPS.TRAINER_ID)
 
     /** Bir paketin tüm hak hareketleri, eskiden yeniye. */
     fun packageHistory(me: User, packageId: UUID): List<LedgerEntryView> {
@@ -453,6 +479,8 @@ class CreditService(
         only: UUID? = null,
         /** Dokunulmayacak (ders, öğrenci) çiftleri. */
         skip: Set<kotlin.Pair<UUID, UUID>> = emptySet(),
+        /** İade kaydındaki açıklama. */
+        note: String = "İptal",
     ) {
         if (sessionIds.isEmpty()) return
         val sessions = tx.selectFrom(SESSIONS).where(SESSIONS.ID.`in`(sessionIds)).fetch().associateBy { it.id }
@@ -469,7 +497,7 @@ class CreditService(
                 setState(tx, p.sessionId, p.studentId, CreditState.BURNED, p.packageId)
                 ledger(tx, p.packageId!!, p.sessionId, LedgerKind.BURN, 0, "Geç iptal", cancelledBy)
             } else {
-                release(tx, p, "İptal", cancelledBy)
+                release(tx, p, note, cancelledBy)
             }
         }
         allocate(tx, rows.map { it.relationshipId }, cancelledBy)
@@ -492,6 +520,18 @@ class CreditService(
             }
         }
         allocate(tx, rows.map { it.relationshipId }, trainerId)
+    }
+
+    /** Ders taşınınca: yeni tarih ayrılan paketin son kullanma tarihinden sonraysa hak o pakete döner. */
+    fun releaseExpired(tx: DSLContext, sessionId: UUID, actorId: UUID) {
+        val start = tx.select(SESSIONS.STARTS_AT).from(SESSIONS).where(SESSIONS.ID.eq(sessionId))
+            .fetchSingle(SESSIONS.STARTS_AT)!!
+        val date = start.atZoneSameInstant(zone).toLocalDate()
+        participants(tx, listOf(sessionId)).filter { it.state == CreditState.RESERVED }.forEach { p ->
+            val expiresOn = tx.select(PACKAGES.EXPIRES_ON).from(PACKAGES).where(PACKAGES.ID.eq(p.packageId!!))
+                .fetchSingle(PACKAGES.EXPIRES_ON)
+            if (expiresOn != null && date.isAfter(expiresOn)) release(tx, p, "Saat değişti", actorId)
+        }
     }
 
     private fun release(tx: DSLContext, p: Participant, note: String, actorId: UUID?) {
@@ -679,7 +719,7 @@ class CreditService(
         const val MAX_PACKAGE_CREDITS = 500
         const val HISTORY_LIMIT = 100
         /** Derse katılmayan katılımcı durumları. */
-        private val ABSENT = listOf("cancelled", "no_show")
+        private val ABSENT = listOf("cancelled", "no_show", "invited")
         private const val STATUS_SCHEDULED = "scheduled"
         private const val STATUS_COMPLETED = "completed"
     }

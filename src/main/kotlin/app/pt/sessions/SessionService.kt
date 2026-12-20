@@ -1,5 +1,6 @@
 package app.pt.sessions
 
+import app.pt.relationships.RelationshipStatus
 import app.pt.api.SqlState
 import app.pt.api.badRequest
 import app.pt.api.conflict
@@ -76,7 +77,7 @@ data class CreateSessionRequest(
     val repeatWeekly: Boolean? = false,
     /** Haftalık tekrarın son günü (dahil). Boşsa süresiz tekrar eder. */
     val repeatUntil: LocalDate? = null,
-    /** Grup dersi: birden fazla öğrenci. Sadece hoca oluşturur, onay beklemez, tekrarlanmaz. */
+    /** Grup dersi: birden fazla öğrenci. Sadece hoca oluşturur, her öğrenci ayrı onaylar, tekrarlanmaz. */
     val relationshipIds: List<UUID>? = null,
 )
 
@@ -90,6 +91,8 @@ data class RescheduleRespondRequest(val accept: Boolean?, val startsAt: OffsetDa
 
 /** Hoca dersten sonra (veya ders başladıktan sonra) öğrencinin gelip gelmediğini işaretler. */
 /** Grup dersinde studentId zorunludur. */
+data class AddParticipantRequest(val relationshipId: UUID?)
+
 data class AttendanceRequest(val attended: Boolean?, val studentId: UUID? = null)
 
 /** scope: "this" = sadece bu ders, "following" = bu ve sonraki tüm dersler (seri için). */
@@ -187,7 +190,7 @@ class SessionService(
             .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
             .and(SESSIONS.STARTS_AT.lt(OffsetDateTime.now(clock)))
             .and(SESSIONS.STATUS.`in`(SessionStatus.COMPLETED, SessionStatus.NO_SHOW))
-            .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
+            .and(SESSION_PARTICIPANTS.STATUS.notIn("cancelled", "invited"))
             .orderBy(SESSIONS.STARTS_AT.desc())
             .limit(HISTORY_LIMIT)
             .fetch(SESSIONS.ID)
@@ -255,6 +258,7 @@ class SessionService(
         val ids = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
             lockUsers(tx, rel.trainerId, rel.studentId)
+            if (me.id == rel.studentId) requireCreditToRequest(tx, rel.id, localStart.toLocalDate())
             val plan = NewSession(
                 trainerId = rel.trainerId,
                 studentId = rel.studentId,
@@ -304,7 +308,10 @@ class SessionService(
         return byIds(me, ids)
     }
 
-    /** Grup dersi: hoca oluşturur, herkes doğrudan derse yazılır; öğrenci sadece kendi katılımını iptal edebilir. */
+    /**
+     * Grup dersi: hoca oluşturur, ders saati hemen dolu sayılır; her öğrenci kendi davetini ayrı yanıtlar
+     * ve hak sadece kabul edenden ayrılır.
+     */
     private fun createGroup(me: User, body: CreateSessionRequest, relationshipIds: List<UUID>): List<SessionView> {
         if (relationshipIds.size > MAX_GROUP_SIZE) {
             throw badRequest("group_too_large", "Bir derste en fazla $MAX_GROUP_SIZE öğrenci olabilir")
@@ -317,7 +324,6 @@ class SessionService(
         validateSlot(startsAt, duration)
         if (!isFuture(startsAt)) throw badRequest("start_in_past", "Geçmiş bir saate ders eklenemez")
         val location = validateLocation(body.location)
-        val creditsBefore = credits.remainingByRelationship(relationshipIds)
         val end = startsAt.plusMinutes(duration.toLong())
 
         val id = dsl.transactionResult { cfg ->
@@ -342,20 +348,17 @@ class SessionService(
                 }
                 throw e
             }
-            tx.update(SESSIONS).set(SESSIONS.GROUP_NOTICE_AT, OffsetDateTime.now(clock)).where(SESSIONS.ID.eq(sessionId)).execute()
             rels.forEach {
-                insertParticipant(tx, sessionId, plan.copy(studentId = it.studentId, relationshipId = it.id), "confirmed")
+                insertParticipant(tx, sessionId, plan.copy(studentId = it.studentId, relationshipId = it.id), "invited")
             }
-            credits.allocate(tx, relationshipIds, me.id)
             rels.forEach {
                 NotificationService.enqueue(
-                    tx, it.studentId, "Grup dersi eklendi",
+                    tx, it.studentId, "Grup dersi daveti",
                     "${me.displayName} · ${NotificationService.dayTime(startsAt)}", sessionId = sessionId,
                 )
             }
             sessionId
         }
-        NotificationService.notifyLowCredits(dsl, creditsBefore, credits.remainingByRelationship(relationshipIds))
         return byIds(me, listOf(id))
     }
 
@@ -363,6 +366,7 @@ class SessionService(
     fun respond(me: User, id: UUID, body: SessionRespondRequest): List<SessionView> {
         val accept = body.accept ?: throw badRequest("invalid_body", "accept alanı gerekli")
         val session = loadForParty(me, id)
+        if (isGroup(dsl, id)) return respondToInvite(me, session, accept, body.startsAt)
         if (session.status != SessionStatus.REQUESTED) throw conflict("not_pending", "Bu ders isteği artık beklemede değil")
         if (session.requestedBy == me.id) throw forbidden("Kendi gönderdiğiniz isteği yanıtlayamazsınız")
         if (body.startsAt != null && !body.startsAt.isEqual(session.startsAt)) throw timeChanged()
@@ -383,13 +387,18 @@ class SessionService(
                     .set(SESSION_SERIES.STATUS, if (accept) SeriesStatus.ACTIVE else SeriesStatus.REJECTED)
                     .where(SESSION_SERIES.ID.eq(series.id))
                     .execute()
-                tx.select(SESSIONS.ID).from(SESSIONS)
-                    .where(SESSIONS.SERIES_ID.eq(series.id))
-                    .and(SESSIONS.STATUS.eq(SessionStatus.REQUESTED))
-                    .fetch(SESSIONS.ID)
+                // Yanıtlanmadan biten tekrarlar kabul edilmez (hak düşmesin), reddedilmiş sayılır.
+                val open = SESSIONS.SERIES_ID.eq(series.id).and(SESSIONS.STATUS.eq(SessionStatus.REQUESTED))
+                tx.update(SESSIONS)
+                    .set(SESSIONS.STATUS, SessionStatus.REJECTED)
+                    .set(SESSIONS.UPDATED_AT, now)
+                    .where(open.and(SESSIONS.ENDS_AT.le(now)))
+                    .execute()
+                tx.select(SESSIONS.ID).from(SESSIONS).where(open).fetch(SESSIONS.ID)
             } else {
-                listOf(session.id)
+                listOf(session.id).filter { isFuture(session.endsAt) }
             }
+            if (affected.isEmpty()) throw conflict("expired", "Bu isteğin saati geçti, artık yanıtlanamaz")
             tx.update(SESSIONS)
                 .set(SESSIONS.STATUS, newStatus)
                 .set(SESSIONS.UPDATED_AT, now)
@@ -412,6 +421,70 @@ class SessionService(
         return byIds(me, ids)
     }
 
+
+    /** Öğrencinin grup dersi davetine yanıtı; reddetmek cezasızdır. */
+    private fun respondToInvite(
+        me: User, session: SessionsRecord, accept: Boolean, seen: OffsetDateTime?,
+    ): List<SessionView> {
+        if (me.id == session.trainerId) throw forbidden("Daveti sadece öğrenci yanıtlayabilir")
+        val relIds = dsl.select(SESSION_PARTICIPANTS.RELATIONSHIP_ID).from(SESSION_PARTICIPANTS)
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(me.id)))
+            .fetch(SESSION_PARTICIPANTS.RELATIONSHIP_ID).filterNotNull()
+        val creditsBefore = if (accept) credits.remainingByRelationship(relIds) else emptyMap()
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val locked = lockSession(tx, session.id)
+            if (locked.status != SessionStatus.SCHEDULED || !isFuture(locked.endsAt)) {
+                throw conflict("not_pending", "Bu davet artık yanıtlanamaz")
+            }
+            if (seen != null && !seen.isEqual(locked.startsAt)) throw timeChanged()
+            val answered = tx.update(SESSION_PARTICIPANTS)
+                .set(SESSION_PARTICIPANTS.STATUS, if (accept) "confirmed" else "cancelled")
+                .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id))
+                .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(me.id))
+                .and(SESSION_PARTICIPANTS.STATUS.eq("invited"))
+                .execute()
+            if (answered == 0) throw conflict("not_pending", "Bu daveti zaten yanıtladınız")
+            if (accept) credits.allocate(tx, relIds, me.id) else cancelIfEmpty(tx, session.id, me.id)
+            NotificationService.enqueue(
+                tx, session.trainerId,
+                if (accept) "Grup dersine katılacak" else "Grup dersine katılmayacak",
+                "${me.displayName} · ${NotificationService.dayTime(locked.startsAt)}", sessionId = session.id,
+            )
+        }
+        if (accept) NotificationService.notifyLowCredits(dsl, creditsBefore, credits.remainingByRelationship(relIds))
+        return byIds(me, listOf(session.id))
+    }
+
+    /**
+     * Öğrencinin ders istemesi için boşta hakkı olmalı. Hak onayda ayrıldığından, onay bekleyen istekler de sayılır
+     * (seri tek istek). Hoca kısıtlanmaz.
+     */
+    private fun requireCreditToRequest(tx: DSLContext, relationshipId: UUID, date: LocalDate) {
+        val free = credits.freeCredits(tx, relationshipId, date) ?: return
+        if (free == 0) throw conflict("no_credit", "Paketinde bu tarih için ders hakkı kalmadı. Hocanla iletişime geç.")
+        val pending = tx.select(SESSIONS.ID, SESSIONS.SERIES_ID).from(SESSIONS)
+            .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
+            .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
+            .and(SESSIONS.STATUS.eq(SessionStatus.REQUESTED))
+            .and(SESSIONS.STARTS_AT.gt(OffsetDateTime.now(clock)))
+            .fetch { it.value2() ?: it.value1() }
+            .distinct().size
+        if (pending >= free) {
+            throw conflict("pending_requests", "Kalan hakkın kadar bekleyen isteğin var. Yanıtlanmasını bekle.")
+        }
+    }
+
+    /** Grup dersinde kimse kalmadıysa ders iptal olur, hocanın saati boşalır. */
+    private fun cancelIfEmpty(tx: DSLContext, sessionId: UUID, byUserId: UUID) {
+        if (studentIds(tx, sessionId).isNotEmpty()) return
+        tx.update(SESSIONS)
+            .set(SESSIONS.STATUS, SessionStatus.CANCELLED)
+            .set(SESSIONS.CANCELLED_BY, byUserId)
+            .set(SESSIONS.UPDATED_AT, OffsetDateTime.now(clock))
+            .where(SESSIONS.ID.eq(sessionId))
+            .execute()
+    }
 
     fun reschedule(me: User, id: UUID, body: RescheduleRequest): List<SessionView> {
         val startsAt = body.startsAt ?: throw badRequest("invalid_start", "Başlangıç zamanı gerekli")
@@ -440,15 +513,21 @@ class SessionService(
         return byIds(me, ids)
     }
 
-    /** Grup dersinde herkesin onayı beklenmez: hoca taşır, öğrencilere haber gider. */
+    /** Grup dersinde hoca saati hemen taşır; öğrencilerin daveti sıfırlanır ve ayrılan haklar iade edilir. */
     private fun moveGroup(tx: DSLContext, me: User, session: SessionsRecord, startsAt: OffsetDateTime): List<UUID> {
         if (me.id != session.trainerId) throw forbidden("Grup dersinin saatini sadece hoca değiştirebilir")
         lockParticipants(tx, session)
         val end = startsAt.plus(Duration.between(session.startsAt, session.endsAt))
         requireFree(tx, session, startsAt, end, ignore = listOf(session.id))
         updateTime(tx, session.id, startsAt, end)
-        tx.update(SESSIONS).set(SESSIONS.GROUP_NOTICE_AT, OffsetDateTime.now(clock)).where(SESSIONS.ID.eq(session.id)).execute()
-        credits.allocate(tx, relationshipIdsOf(tx, listOf(session.id)), me.id)
+        val left = tx.select(SESSION_PARTICIPANTS.STUDENT_ID).from(SESSION_PARTICIPANTS)
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id).and(SESSION_PARTICIPANTS.STATUS.eq("cancelled")))
+            .fetch { session.id to it.value1() }.toSet()
+        tx.update(SESSION_PARTICIPANTS)
+            .set(SESSION_PARTICIPANTS.STATUS, "invited")
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id).and(SESSION_PARTICIPANTS.STATUS.eq("confirmed")))
+            .execute()
+        credits.onCancelled(tx, listOf(session.id), cancelledBy = me.id, burnAllowed = false, skip = left, note = "Saat değişti")
         val change = "${NotificationService.dayTime(session.startsAt)} → ${NotificationService.dayTime(startsAt)}"
         notifyCounterpart(tx, me, session, "Grup dersinin saati değişti", change)
         return listOf(session.id)
@@ -542,6 +621,7 @@ class SessionService(
                 if (session.seriesId != null) {
                     tx.update(SESSIONS).set(SESSIONS.IS_EXCEPTION, true).where(SESSIONS.ID.eq(id)).execute()
                 }
+                credits.releaseExpired(tx, id, me.id)
                 credits.allocate(tx, relationshipIdsOf(tx, listOf(id)), me.id)
             } else {
                 clearProposal(tx, id)
@@ -708,19 +788,8 @@ class SessionService(
                 .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
                 .execute()
             if (left == 0) throw conflict("not_cancellable", "Bu dersten zaten ayrıldınız")
-            credits.onCancelled(
-                tx, listOf(session.id), cancelledBy = me.id,
-                burnAllowed = noticedInTime(locked.groupNoticeAt, locked.startsAt, credits.policy(locked.trainerId, tx)),
-                only = me.id,
-            )
-            if (studentIds(tx, session.id).isEmpty()) {
-                tx.update(SESSIONS)
-                    .set(SESSIONS.STATUS, SessionStatus.CANCELLED)
-                    .set(SESSIONS.CANCELLED_BY, me.id)
-                    .set(SESSIONS.UPDATED_AT, OffsetDateTime.now(clock))
-                    .where(SESSIONS.ID.eq(session.id))
-                    .execute()
-            }
+            credits.onCancelled(tx, listOf(session.id), cancelledBy = me.id, only = me.id)
+            cancelIfEmpty(tx, session.id, me.id)
             val why = reason?.let { " · $it" } ?: ""
             NotificationService.enqueue(
                 tx, session.trainerId, "Grup dersinden ayrılan var",
@@ -729,10 +798,6 @@ class SessionService(
         }
         return byIds(me, listOf(session.id))
     }
-
-    /** Öğrenciye saat, iptal süresi başlamadan bildirildi mi? Onayı alınmadığı için aksi halde hak yanmaz. */
-    private fun noticedInTime(noticeAt: OffsetDateTime?, startsAt: OffsetDateTime, policy: CreditPolicy): Boolean =
-        noticeAt == null || Duration.between(noticeAt, startsAt) >= Duration.ofHours(policy.cancelWindowHours.toLong())
 
     /**
      * Hoca, ders başladıktan sonra öğrencinin gelip gelmediğini işaretler.
@@ -743,9 +808,12 @@ class SessionService(
         val attended = body.attended ?: throw badRequest("invalid_body", "attended alanı gerekli")
         val session = loadForParty(me, id)
         if (session.trainerId != me.id) throw forbidden("Yoklamayı sadece hoca işaretleyebilir")
-        if (session.status !in ATTENDANCE_STATUSES) {
+        // Yanıtlanmadan biten isteği hoca "yapıldı" diye işleyebilir; onaylanmamış derse gelmeme cezası yoktur.
+        val missedRequest = session.status == SessionStatus.REQUESTED && !isFuture(session.endsAt)
+        if (session.status !in ATTENDANCE_STATUSES && !(missedRequest && attended)) {
             throw conflict("not_markable", "Bu ders için yoklama işaretlenemez")
         }
+        if (missedRequest) requireActiveRelationships(id)
         if (session.startsAt.toInstant().isAfter(clock.instant())) {
             throw conflict("not_started", "Yoklama ders başladıktan sonra işaretlenebilir")
         }
@@ -769,6 +837,20 @@ class SessionService(
                     .where(SESSION_PARTICIPANTS.SESSION_ID.eq(id))
                     .execute()
                 credits.onCompleted(tx, listOf(id))
+                if (missedRequest) {
+                    val used = tx.fetchExists(
+                        tx.selectFrom(SESSION_PARTICIPANTS).where(SESSION_PARTICIPANTS.SESSION_ID.eq(id))
+                            .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.CONSUMED)),
+                    )
+                    studentIds(tx, id).forEach {
+                        NotificationService.enqueue(
+                            tx, it, "Ders yapıldı olarak işaretlendi",
+                            "${me.displayName} · ${NotificationService.dayTime(session.startsAt)}" +
+                                if (used) " · paketinden 1 hak düştü" else "",
+                            sessionId = id,
+                        )
+                    }
+                }
             } else if (session.status != SessionStatus.NO_SHOW) {
                 tx.update(SESSIONS)
                     .set(SESSIONS.STATUS, SessionStatus.NO_SHOW)
@@ -785,6 +867,16 @@ class SessionService(
         return byIds(me, listOf(id)).single()
     }
 
+    private fun requireActiveRelationships(sessionId: UUID) {
+        val ended = dsl.fetchExists(
+            dsl.selectOne().from(SESSION_PARTICIPANTS)
+                .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+                .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
+                .and(RELATIONSHIPS.STATUS.ne(RelationshipStatus.ACTIVE)),
+        )
+        if (ended) throw conflict("not_markable", "Bu öğrenciyle çalışma sona ermiş")
+    }
+
     /** İlk işaretlemede ders tamamlanır ve herkes gelmiş sayılır; hoca gelmeyenleri tek tek işaretler. */
     private fun markInGroup(id: UUID, trainerId: UUID, studentId: UUID, attended: Boolean) {
         dsl.transaction { cfg ->
@@ -794,6 +886,9 @@ class SessionService(
             val current = tx.select(SESSION_PARTICIPANTS.STATUS).from(SESSION_PARTICIPANTS).where(one)
                 .fetchOne(SESSION_PARTICIPANTS.STATUS) ?: throw notFound("Öğrenci bu derste yok")
             if (current == "cancelled") throw conflict("not_markable", "Öğrenci bu dersten ayrılmış")
+            if (current == "invited" && !attended) {
+                throw conflict("not_markable", "Öğrenci daveti kabul etmedi; gelmediyse işaretlemeye gerek yok")
+            }
             if (session.status == SessionStatus.SCHEDULED) {
                 tx.update(SESSIONS)
                     .set(SESSIONS.STATUS, SessionStatus.COMPLETED)
@@ -945,6 +1040,85 @@ class SessionService(
             SESSIONS.LOCATION_TEXT to plan.location.text,
             SESSIONS.REQUESTED_BY to plan.requestedBy,
         )
+
+    /** Hoca grup dersine öğrenci ekler ya da ayrılanı yeniden davet eder; öğrenci yine onaylar. */
+    fun addParticipant(me: User, id: UUID, body: AddParticipantRequest): SessionView {
+        val relationshipId = body.relationshipId ?: throw badRequest("invalid_body", "relationshipId gerekli")
+        val rel = relationships.requireActiveForParty(me, relationshipId)
+        requireOwnGroup(me, id)
+        if (rel.trainerId != me.id) throw forbidden("Sadece kendi öğrencinizi ekleyebilirsiniz")
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            lockUsers(tx, me.id, rel.studentId)
+            val session = lockSession(tx, id)
+            if (session.status != SessionStatus.SCHEDULED || !isFuture(session.endsAt)) {
+                throw conflict("not_editable", "Bu dersin katılımcıları artık değiştirilemez")
+            }
+            val own = SESSION_PARTICIPANTS.SESSION_ID.eq(id).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(rel.studentId))
+            val current = tx.select(SESSION_PARTICIPANTS.STATUS).from(SESSION_PARTICIPANTS).where(own)
+                .fetchOne(SESSION_PARTICIPANTS.STATUS)
+            if (current != null && current != "cancelled") throw conflict("already_added", "Öğrenci zaten bu derste")
+            if (studentIds(tx, id).size >= MAX_GROUP_SIZE) {
+                throw badRequest("group_too_large", "Bir derste en fazla $MAX_GROUP_SIZE öğrenci olabilir")
+            }
+            if (isStudentBusy(tx, rel.studentId, session.startsAt, session.endsAt, ignore = listOf(id))) {
+                val name = NotificationService.nameOf(tx, rel.studentId)
+                throw conflict("student_busy", "$name: ${format(session.startsAt)} saatinde başka bir dersi var")
+            }
+            if (current == null) {
+                tx.insertInto(SESSION_PARTICIPANTS)
+                    .set(SESSION_PARTICIPANTS.SESSION_ID, id)
+                    .set(SESSION_PARTICIPANTS.STUDENT_ID, rel.studentId)
+                    .set(SESSION_PARTICIPANTS.RELATIONSHIP_ID, rel.id)
+                    .set(SESSION_PARTICIPANTS.STATUS, "invited")
+                    .execute()
+            } else {
+                tx.update(SESSION_PARTICIPANTS)
+                    .set(SESSION_PARTICIPANTS.STATUS, "invited")
+                    .set(SESSION_PARTICIPANTS.RELATIONSHIP_ID, rel.id)
+                    .where(own)
+                    .execute()
+            }
+            NotificationService.enqueue(
+                tx, rel.studentId, "Grup dersi daveti",
+                "${me.displayName} · ${NotificationService.dayTime(session.startsAt)}", sessionId = id,
+            )
+        }
+        return byIds(me, listOf(id)).single()
+    }
+
+    /** Hoca öğrenciyi ders başlamadan çıkarır; ayrılan hak cezasız geri döner. Kimse kalmazsa ders iptal olur. */
+    fun removeParticipant(me: User, id: UUID, studentId: UUID): SessionView {
+        requireOwnGroup(me, id)
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val session = lockSession(tx, id)
+            if (session.status != SessionStatus.SCHEDULED || !isFuture(session.startsAt)) {
+                throw conflict("not_editable", "Ders başladıktan sonra öğrenci çıkarılamaz")
+            }
+            val removed = tx.update(SESSION_PARTICIPANTS)
+                .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                .where(SESSION_PARTICIPANTS.SESSION_ID.eq(id).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId)))
+                .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
+                .execute()
+            if (removed == 0) throw notFound("Öğrenci bu derste yok")
+            credits.onCancelled(
+                tx, listOf(id), cancelledBy = me.id, burnAllowed = false, only = studentId, note = "Dersten çıkarıldı",
+            )
+            cancelIfEmpty(tx, id, me.id)
+            NotificationService.enqueue(
+                tx, studentId, "Grup dersinden çıkarıldın",
+                "${me.displayName} · ${NotificationService.dayTime(session.startsAt)}", sessionId = id,
+            )
+        }
+        return byIds(me, listOf(id)).single()
+    }
+
+    private fun requireOwnGroup(me: User, id: UUID) {
+        val session = loadForParty(me, id)
+        if (session.trainerId != me.id) throw forbidden("Katılımcıları sadece hoca değiştirebilir")
+        if (!isGroup(dsl, id)) throw conflict("not_group", "Bu bir grup dersi değil")
+    }
 
     private fun insertParticipant(tx: DSLContext, sessionId: UUID, plan: NewSession, status: String) {
         tx.insertInto(SESSION_PARTICIPANTS)
@@ -1112,6 +1286,7 @@ class SessionService(
                 CreditPolicy(it, first.get(TRAINER_SETTINGS.LATE_CANCEL_BURNS), first.get(TRAINER_SETTINGS.NO_SHOW_BURNS))
             } ?: CreditService.DEFAULT_POLICY
             val started = !s.startsAt.toInstant().isAfter(clock.instant())
+            val ended = !s.endsAt.toInstant().isAfter(clock.instant())
             SessionView(
                 id = s.id,
                 seriesId = s.seriesId,
@@ -1123,7 +1298,12 @@ class SessionService(
                 students = participants.map { UserRef(it.userId, it.displayName) },
                 myRole = if (isTrainer) "trainer" else "student",
                 requestedByMe = requestedByMe,
-                canRespond = s.status == SessionStatus.REQUESTED && !requestedByMe,
+                canRespond = if (isGroup) {
+                    !isTrainer && !ended && s.status == SessionStatus.SCHEDULED &&
+                        mineRow.get(SESSION_PARTICIPANTS.STATUS) == "invited"
+                } else {
+                    s.status == SessionStatus.REQUESTED && !requestedByMe && !ended
+                },
                 isSeriesRequest = first.get(SESSION_SERIES.STATUS) == SeriesStatus.REQUESTED,
                 // Grup dersinde hocaya tek bir bağlantı yoktur; `participants` kullanılır.
                 relationshipId = mineRow.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID).takeUnless { isGroup && isTrainer },
@@ -1134,9 +1314,11 @@ class SessionService(
                 },
                 creditState = creditState,
                 lateCancelBurnsCredit = !isTrainer && status == SessionStatus.SCHEDULED &&
-                    (!isGroup || noticedInTime(s.groupNoticeAt, s.startsAt, policy)) &&
                     creditState == "reserved" && !started && credits.isLateCancel(policy, s.startsAt),
-                canMarkAttendance = isTrainer && started && s.status in ATTENDANCE_STATUSES,
+                canMarkAttendance = isTrainer && (
+                    started && s.status in ATTENDANCE_STATUSES ||
+                        !isGroup && ended && s.status == SessionStatus.REQUESTED
+                    ),
                 proposedStartsAt = s.proposedStartsAt?.takeIf { hasOpenProposal(s) }?.atZoneSameInstant(zone)?.toOffsetDateTime(),
                 proposedEndsAt = s.proposedStartsAt?.takeIf { hasOpenProposal(s) }
                     ?.plus(Duration.between(s.startsAt, s.endsAt))?.atZoneSameInstant(zone)?.toOffsetDateTime(),
@@ -1150,10 +1332,11 @@ class SessionService(
         }
     }
 
-    /** Katılımcının kendi durumu: ayrıldıysa iptal, gelmediyse gelmedi, aksi halde dersin durumu. */
+    /** Katılımcının kendi durumu: ayrıldıysa veya daveti yanıtsız geçtiyse iptal, gelmediyse gelmedi, aksi halde dersin durumu. */
     private fun ownStatus(sessionStatus: String, participantStatus: String): String = when (participantStatus) {
         "cancelled" -> if (sessionStatus == SessionStatus.REJECTED) sessionStatus else SessionStatus.CANCELLED
         "no_show" -> SessionStatus.NO_SHOW
+        "invited" -> if (sessionStatus == SessionStatus.COMPLETED) SessionStatus.CANCELLED else sessionStatus
         else -> sessionStatus
     }
 

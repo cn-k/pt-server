@@ -56,6 +56,8 @@ data class RelationshipView(
     val endedAt: OffsetDateTime?,
     /** Kullanılabilir paket hakkı; ilişkinin hiç paketi yoksa null. */
     val creditsRemaining: Int?,
+    /** Hoca paket kullanıyor: paketsiz öğrenci de "hak yok" sayılır. */
+    val trainerUsesPackages: Boolean,
     /**
      * Hocanın bu öğrenciye atadığı program; yoksa veya arşivlendiyse null.
      * Öğrenci programı sadece çalışma sürerken görür.
@@ -122,6 +124,7 @@ class RelationshipService(
             .orderBy(RELATIONSHIPS.CREATED_AT.desc())
             .fetch()
         val remaining = credits.remainingByRelationship(rows.map { it.get(RELATIONSHIPS.ID) })
+        val packageTrainers = credits.trainersUsingPackages(dsl, rows.mapNotNull { it.get(RELATIONSHIPS.TRAINER_ID) })
         val programIds = rows.mapNotNull { it.get(PROGRAMS.ID) }.distinct()
         val dayNames = if (programIds.isEmpty()) {
             emptyMap()
@@ -162,6 +165,7 @@ class RelationshipService(
                 UserRef(rel.trainerId, r.get(trainer.DISPLAY_NAME), r.get(trainer.EMAIL).takeIf { showEmail }),
                 UserRef(rel.studentId, r.get(student.DISPLAY_NAME), r.get(student.EMAIL).takeIf { showEmail }),
                 remaining[rel.id],
+                rel.trainerId in packageTrainers,
                 // Öğrenci, çalışma bitince atanmış programı (adını da) görmez.
                 r.get(PROGRAMS.ID)
                     ?.takeIf { rel.trainerId == me.id || rel.status == RelationshipStatus.ACTIVE }
@@ -494,6 +498,7 @@ class RelationshipService(
         trainer: UserRef,
         student: UserRef,
         creditsRemaining: Int?,
+        trainerUsesPackages: Boolean,
         assignedProgram: ProgramRef?,
         parqReviewNeeded: Boolean,
         unseenWorkoutSessionIds: List<UUID>,
@@ -509,6 +514,7 @@ class RelationshipService(
         startedAt = rel.startedAt,
         endedAt = rel.endedAt,
         creditsRemaining = creditsRemaining,
+        trainerUsesPackages = trainerUsesPackages,
         assignedProgram = assignedProgram,
         programShared = rel.programShared,
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),

@@ -41,6 +41,7 @@ import app.pt.relationships.CreateRelationshipRequest
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RespondRequest
+import app.pt.sessions.AddParticipantRequest
 import app.pt.sessions.AttendanceRequest
 import app.pt.sessions.AvailabilityService
 import app.pt.sessions.UpdateAvailabilityRequest
@@ -278,6 +279,12 @@ class ApiServer(
         app.post("/api/sessions/{id}/respond") { ctx ->
             ctx.json(sessions.respond(ctx.user(), ctx.uuidParam("id"), ctx.body<SessionRespondRequest>()))
         }
+        app.post("/api/sessions/{id}/participants") { ctx ->
+            ctx.json(sessions.addParticipant(ctx.user(), ctx.uuidParam("id"), ctx.body<AddParticipantRequest>()))
+        }
+        app.delete("/api/sessions/{id}/participants/{studentId}") { ctx ->
+            ctx.json(sessions.removeParticipant(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("studentId")))
+        }
         app.post("/api/sessions/{id}/reschedule") { ctx ->
             ctx.json(sessions.reschedule(ctx.user(), ctx.uuidParam("id"), ctx.body<RescheduleRequest>()))
         }
@@ -339,18 +346,18 @@ class ApiServer(
             )
         }
         app.post("/api/sessions/{id}/workout/exercises") { ctx ->
-            ctx.json(workouts.addExercise(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramExerciseInput>(), ctx.studentParam()))
+            ctx.json(workouts.addExercise(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramExerciseInput>(), ctx.studentParam(), ctx.queryParam("allStudents") == "true"))
         }
         app.put("/api/sessions/{id}/workout/exercises/{exerciseId}") { ctx ->
             ctx.json(
-                workouts.updateExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<WorkoutExerciseUpdate>(), ctx.studentParam()),
+                workouts.updateExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<WorkoutExerciseUpdate>(), ctx.studentParam(), ctx.queryParam("allStudents") == "true"),
             )
         }
         app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}") { ctx ->
-            ctx.json(workouts.removeExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.studentParam()))
+            ctx.json(workouts.removeExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.studentParam(), ctx.queryParam("allStudents") == "true"))
         }
         app.post("/api/sessions/{id}/workout/exercises/{exerciseId}/move") { ctx ->
-            ctx.json(workouts.moveExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<MoveExerciseRequest>(), ctx.studentParam()))
+            ctx.json(workouts.moveExercise(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.body<MoveExerciseRequest>(), ctx.studentParam(), ctx.queryParam("allStudents") == "true"))
         }
         app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
             ctx.json(workouts.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex"), ctx.studentParam()))
