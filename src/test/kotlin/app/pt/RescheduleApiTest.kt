@@ -156,19 +156,20 @@ class RescheduleApiTest {
     }
 
     @Test
-    fun `iptal suresi gectiyse ogrenci degistiremez, hoca degistirebilir`() {
+    fun `iptal suresi gectikten sonra da ders baslayana kadar yeni saat istenebilir`() {
         val p = pair()
         val id = scheduled(p, monday(10)).single()
         t.clock.now = monday(10).minusHours(1).toInstant()
 
-        assertFalse(session(id, p.student)["canReschedule"].asBoolean())
-        assertEquals(409, move(id, p.student, monday(15)).status)
-        assertEquals(200, move(id, p.trainer, monday(15)).status)
+        assertTrue(session(id, p.student)["canReschedule"].asBoolean())
+        assertEquals(200, move(id, p.student, monday(15)).status)
+        same(monday(10), session(id, p.trainer)["startsAt"])
 
         // Eski saat gelince teklif düşer.
         t.clock.now = monday(10).plusMinutes(1).toInstant()
         assertTrue(session(id, p.student)["proposedStartsAt"].isNull)
-        assertEquals(409, answer(id, p.student, true, monday(15)).status)
+        assertEquals(409, answer(id, p.trainer, true, monday(15)).status)
+        assertFalse(session(id, p.student)["canReschedule"].asBoolean())
     }
 
     @Test

@@ -410,9 +410,6 @@ class SessionService(
 
     /** Onaylanmış derste yeni saat önerilir; karşı taraf onaylayana kadar eski saat geçerlidir. */
     private fun proposeTime(tx: DSLContext, me: User, session: SessionsRecord, startsAt: OffsetDateTime): List<UUID> {
-        if (me.id != session.trainerId && credits.isLateCancel(credits.policy(session.trainerId, tx), session.startsAt)) {
-            throw conflict("too_late", "Hocanızın iptal süresi geçtiği için dersin saatini değiştiremezsiniz")
-        }
         if (hasOpenProposal(session) && session.proposedBy != me.id) {
             throw conflict("proposal_pending", "Önce karşı tarafın saat değişikliği isteğini yanıtlayın")
         }
@@ -948,8 +945,7 @@ class SessionService(
                     ?.plus(Duration.between(s.startsAt, s.endsAt))?.atZoneSameInstant(zone)?.toOffsetDateTime(),
                 proposedByMe = hasOpenProposal(s) && s.proposedBy == me.id,
                 canReschedule = s.status in SessionStatus.OCCUPYING && !started &&
-                    !(hasOpenProposal(s) && s.proposedBy != me.id) &&
-                    (s.status == SessionStatus.REQUESTED || isTrainer || !credits.isLateCancel(policy, s.startsAt)),
+                    !(hasOpenProposal(s) && s.proposedBy != me.id),
                 canRespondReschedule = hasOpenProposal(s) && s.proposedBy != me.id,
             )
         }
