@@ -351,6 +351,72 @@ class CreditApiTest {
     }
 
     @Test
+    fun `paketsiz yapilan ders icin hatirlatma gelir, hakka islenir ya da kapatilir`() {
+        val p = pair()
+        val first = nextMondayAt(7)
+        val lessonA = scheduled(p, first).single()["id"].asText()
+        val lessonB = scheduled(p, first.plusHours(2)).single()["id"].asText()
+        t.clock.now = first.plusHours(5).toInstant()
+        t.sessions.completePastSessions()
+
+        // Paket yokken hatırlatma anlamsız (düşülecek hak yok).
+        assertEquals(0, credits(p)["uncoveredPastLessons"].size())
+
+        addPackage(p, 3)
+        assertEquals(3, credits(p)["remaining"].asInt())
+        val list = credits(p)["uncoveredPastLessons"]
+        assertEquals(2, list.size())
+        // Öğrenci hatırlatmayı görmez ve işlem yapamaz.
+        assertEquals(0, credits(p, p.student)["uncoveredPastLessons"].size())
+        assertEquals(403, t.post("/api/relationships/${p.relId}/uncovered/$lessonA/charge", p.student).status)
+
+        // Haktan düş: bu paketten 1 hak gider, defterde not görünür.
+        val charged = t.post("/api/relationships/${p.relId}/uncovered/$lessonA/charge", p.trainer)
+        assertEquals(200, charged.status, charged.body.toString())
+        assertEquals(2, charged.body["remaining"].asInt())
+        assertEquals(listOf(lessonB), charged.body["uncoveredPastLessons"].map { it["sessionId"].asText() })
+        assertEquals(409, t.post("/api/relationships/${p.relId}/uncovered/$lessonA/charge", p.trainer).status)
+
+        // Kapat: hak düşmez, ders bir daha önerilmez.
+        val dismissed = t.post("/api/relationships/${p.relId}/uncovered/$lessonB/dismiss", p.trainer)
+        assertEquals(200, dismissed.status, dismissed.body.toString())
+        assertEquals(2, dismissed.body["remaining"].asInt())
+        assertEquals(0, dismissed.body["uncoveredPastLessons"].size())
+    }
+
+    @Test
+    fun `yanitsiz kalan istekler listelenir, hoca kaldirabilir`() {
+        val p = pair()
+        val start = nextMondayAt(7)
+        val created = t.post(
+            "/api/sessions", p.student,
+            mapOf("relationshipId" to p.relId, "startsAt" to start.toOffsetDateTime().toString(), "durationMinutes" to 60),
+        )
+        assertEquals(201, created.status, created.body.toString())
+        val id = created.body[0]["id"].asText()
+
+        // Süresi dolmadan listede yok.
+        assertEquals(0, t.get("/api/sessions/unanswered", p.trainer).body.size())
+        assertEquals(409, t.post("/api/sessions/$id/dismiss-unanswered", p.trainer).status)
+
+        t.clock.now = start.plusHours(3).toInstant()
+        assertEquals(listOf(id), t.get("/api/sessions/unanswered", p.trainer).body.map { it["id"].asText() })
+        // Öğrencinin listesi boş; kaldırma sadece hocaya açık.
+        assertEquals(0, t.get("/api/sessions/unanswered", p.student).body.size())
+        assertEquals(403, t.post("/api/sessions/$id/dismiss-unanswered", p.student).status)
+
+        val after = t.post("/api/sessions/$id/dismiss-unanswered", p.trainer)
+        assertEquals(200, after.status, after.body.toString())
+        assertEquals(0, after.body.size())
+        // Ders silinmez; yine "Ders yapıldı" işaretlenebilir.
+        assertEquals(true, session(id, p.trainer)["canMarkAttendance"].asBoolean())
+
+        // 30 günden eski istek listede görünmez.
+        t.clock.now = start.plusDays(40).toInstant()
+        assertEquals(0, t.get("/api/sessions/unanswered", p.trainer).body.size())
+    }
+
+    @Test
     fun `iki paket varsa hak eski olandan dusulur`() {
         val p = pair()
         addPackage(p, 1)

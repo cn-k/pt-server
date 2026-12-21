@@ -66,6 +66,9 @@ data class LowCreditStudent(val relationshipId: UUID, val studentId: UUID, val d
 
 const val LOW_CREDIT_THRESHOLD = 1
 
+/** Hakka işlenmemiş ders hatırlatması ve yanıtsız kalan istekler bu kadar gün gösterilir. */
+const val NOTICE_DAYS = 30L
+
 object PackageStatus {
     const val ACTIVE = "active"
     const val CLOSED = "closed"
@@ -143,7 +146,15 @@ data class CreditSummary(
     val uncoveredPast: Int,
     val packages: List<PackageView>,
     val history: List<LedgerEntryView>,
+    /**
+     * Sadece hocaya: paketsiz (ya da hakkı bitmişken) yapılmış, son 30 gündeki ve kapatılmamış dersler;
+     * şu an kullanılabilir hak varsa "haktan düş" önerilir.
+     */
+    val uncoveredPastLessons: List<UncoveredLessonView> = emptyList(),
 )
+
+/** Hakka işlenmemiş, yapılmış bir ders. */
+data class UncoveredLessonView(val sessionId: UUID, val startsAt: OffsetDateTime)
 
 /**
  * Paket ve ders hakkı mantığı. Hak iki aşamalıdır: ders onaylanınca paketten ayrılır (reserved),
@@ -223,7 +234,68 @@ class CreditService(
             uncoveredPast = uncovered[STATUS_COMPLETED] ?: 0,
             packages = packages,
             history = history,
+            uncoveredPastLessons = if (rel.trainerId == me.id && usable.sumOf { it.remaining } > 0) uncoveredLessons(rel.id) else emptyList(),
         )
+    }
+
+    private fun uncoveredLessons(relationshipId: UUID): List<UncoveredLessonView> =
+        dsl.select(SESSIONS.ID, SESSIONS.STARTS_AT)
+            .from(SESSION_PARTICIPANTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
+            .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
+            .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.NONE))
+            .and(SESSION_PARTICIPANTS.STATUS.notIn(ABSENT))
+            .and(SESSION_PARTICIPANTS.CREDIT_NOTICE_DISMISSED_AT.isNull)
+            .and(SESSIONS.STATUS.eq(STATUS_COMPLETED))
+            .and(SESSIONS.STARTS_AT.ge(now().minusDays(NOTICE_DAYS)))
+            .orderBy(SESSIONS.STARTS_AT.desc())
+            .fetch { UncoveredLessonView(it.value1(), it.value2()) }
+
+    /** Hoca, paketten önce (ya da hak yokken) yapılmış dersi şu an paketten düşer. */
+    fun chargeUncovered(me: User, relationshipId: UUID, sessionId: UUID): CreditSummary {
+        val rel = loadForParty(me, relationshipId)
+        if (rel.trainerId != me.id) throw forbidden("Hakkı sadece hoca düşebilir")
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            lockRelationship(tx, rel.id)
+            val row = findUncovered(tx, rel.id, sessionId, lock = true)
+            val pool = packageViews(tx, rel.id)
+                .filter { it.status == PackageStatus.ACTIVE && !it.expired && it.remaining > 0 }
+                .minByOrNull { it.createdAt }
+                ?: throw conflict("no_credit", "Pakette düşülecek hak yok")
+            setState(tx, sessionId, row.studentId, CreditState.CONSUMED, pool.id)
+            ledger(tx, pool.id, sessionId, LedgerKind.CONSUME, -1, "Paketten önce yapılan ders", me.id)
+        }
+        return summary(me, relationshipId)
+    }
+
+    /** Hoca hatırlatma kartını kapatır; bu ders için bir daha gösterilmez. */
+    fun dismissUncovered(me: User, relationshipId: UUID, sessionId: UUID): CreditSummary {
+        val rel = loadForParty(me, relationshipId)
+        if (rel.trainerId != me.id) throw forbidden("Hatırlatmayı sadece hoca kapatabilir")
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val row = findUncovered(tx, rel.id, sessionId, lock = true)
+            tx.update(SESSION_PARTICIPANTS)
+                .set(SESSION_PARTICIPANTS.CREDIT_NOTICE_DISMISSED_AT, now())
+                .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
+                .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(row.studentId))
+                .execute()
+        }
+        return summary(me, relationshipId)
+    }
+
+    private fun findUncovered(tx: DSLContext, relationshipId: UUID, sessionId: UUID, lock: Boolean): app.pt.db.generated.tables.records.SessionParticipantsRecord {
+        val q = tx.selectFrom(SESSION_PARTICIPANTS)
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
+            .and(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
+            .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.NONE))
+            .and(SESSION_PARTICIPANTS.STATUS.notIn(ABSENT))
+        val row = (if (lock) q.forUpdate() else q).fetchOne()
+            ?: throw conflict("not_uncovered", "Bu ders zaten hakka işlenmiş ya da yapılmamış")
+        val done = tx.fetchExists(SESSIONS, SESSIONS.ID.eq(sessionId).and(SESSIONS.STATUS.eq(STATUS_COMPLETED)))
+        if (!done) throw conflict("not_uncovered", "Bu ders zaten hakka işlenmiş ya da yapılmamış")
+        return row
     }
 
     /** İlişkilerin kullanılabilir kalan hakları (bağlantı listesinde göstermek için). Paketi olmayan ilişki listede yer almaz. */

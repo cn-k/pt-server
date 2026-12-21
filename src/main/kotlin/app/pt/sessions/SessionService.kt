@@ -196,6 +196,31 @@ class SessionService(
             .fetch { BusyView(it.value1(), it.value2()) }
     }
 
+    /** Hocanın yanıtlamadığı, saati geçmiş birebir istekleri (son 30 gün, kapatılmayanlar); "Ders yapıldı" işaretlenebilir. */
+    fun unanswered(me: User): List<SessionView> {
+        val now = OffsetDateTime.now(clock)
+        val ids = dsl.select(SESSIONS.ID).from(SESSIONS)
+            .where(SESSIONS.TRAINER_ID.eq(me.id))
+            .and(SESSIONS.STATUS.eq(SessionStatus.REQUESTED))
+            .and(SESSIONS.ENDS_AT.lt(now))
+            .and(SESSIONS.ENDS_AT.ge(now.minusDays(app.pt.credits.NOTICE_DAYS)))
+            .and(SESSIONS.UNANSWERED_DISMISSED_AT.isNull)
+            .orderBy(SESSIONS.STARTS_AT.desc())
+            .fetch(SESSIONS.ID)
+        return byIds(me, ids).filter { it.canMarkAttendance }
+    }
+
+    /** Hoca yanıtsız kalan isteği listeden kaldırır; ders takvimde "Süresi doldu" olarak durur. */
+    fun dismissUnanswered(me: User, id: UUID): List<SessionView> {
+        val s = loadForParty(me, id)
+        if (s.trainerId != me.id) throw forbidden("Sadece hoca kaldırabilir")
+        if (s.status != SessionStatus.REQUESTED || !s.endsAt.isBefore(OffsetDateTime.now(clock))) {
+            throw conflict("not_expired", "Bu istek süresi dolmuş bir istek değil")
+        }
+        dsl.update(SESSIONS).set(SESSIONS.UNANSWERED_DISMISSED_AT, OffsetDateTime.now(clock)).where(SESSIONS.ID.eq(id)).execute()
+        return unanswered(me)
+    }
+
     fun list(me: User, from: OffsetDateTime?, to: OffsetDateTime?): List<SessionView> {
         val start = from ?: throw badRequest("invalid_range", "from parametresi gerekli")
         val end = to ?: throw badRequest("invalid_range", "to parametresi gerekli")

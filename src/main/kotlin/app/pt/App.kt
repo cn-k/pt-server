@@ -284,6 +284,18 @@ class ApiServer(
             ctx.json(invites.accept(ctx.user(), ctx.body<AcceptInviteRequest>()))
         }
 
+        app.get("/api/sessions/unanswered") { ctx ->
+            ctx.json(sessions.unanswered(ctx.user()))
+        }
+        app.post("/api/sessions/{id}/dismiss-unanswered") { ctx ->
+            ctx.json(sessions.dismissUnanswered(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.post("/api/relationships/{id}/uncovered/{sessionId}/charge") { ctx ->
+            ctx.json(credits.chargeUncovered(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("sessionId")))
+        }
+        app.post("/api/relationships/{id}/uncovered/{sessionId}/dismiss") { ctx ->
+            ctx.json(credits.dismissUncovered(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("sessionId")))
+        }
         app.get("/api/sessions") { ctx ->
             ctx.json(sessions.list(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
         }
