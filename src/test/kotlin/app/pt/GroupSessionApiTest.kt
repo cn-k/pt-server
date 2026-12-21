@@ -155,6 +155,21 @@ class GroupSessionApiTest {
     }
 
     @Test
+    fun `reddeden kendisi ayrilmis gorunur, hoca tum dersi iptal edince etiket cikmaz`() {
+        val g = group()
+        val id = lesson(g, monday(10), accept = false)
+        assertEquals(200, answer(id, g.a, false).status)
+        assertEquals("self", session(id, g.a.email)["leftBy"].asText())
+        assertEquals("self", participant(session(id, g.trainer), g.a)["leftBy"].asText())
+        assertTrue(session(id, g.b.email)["leftBy"].isNull)
+
+        assertEquals(200, t.post("/api/sessions/$id/cancel", g.trainer).status)
+        assertEquals("cancelled", session(id, g.b.email)["status"].asText())
+        assertTrue(session(id, g.b.email)["leftBy"].isNull)
+        assertTrue(session(id, g.a.email)["leftBy"].isNull)
+    }
+
+    @Test
     fun `herkes reddederse ders iptal olur`() {
         val g = group()
         val id = lesson(g, monday(10), accept = false)
@@ -305,6 +320,8 @@ class GroupSessionApiTest {
         assertEquals(200, t.delete("$path/${g.b.userId}", g.trainer).status)
         assertEquals("cancelled", participant(session(id, g.trainer), g.b)["status"].asText())
         assertEquals(5, remaining(g, g.b))
+        assertEquals("trainer", session(id, g.b.email)["leftBy"].asText())
+        assertEquals("trainer", participant(session(id, g.trainer), g.b)["leftBy"].asText())
 
         val again = mapOf("relationshipId" to g.b.relId)
         assertEquals(200, t.post(path, g.trainer, again).status)

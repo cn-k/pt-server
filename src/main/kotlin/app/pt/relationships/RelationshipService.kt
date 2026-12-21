@@ -328,6 +328,7 @@ class RelationshipService(
             for (sessionId in groupIds) {
                 val studentId = tx.update(SESSION_PARTICIPANTS)
                     .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                    .set(SESSION_PARTICIPANTS.CANCELLED_BY, byUserId)
                     .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId))
                     .and(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(id))
                     .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))

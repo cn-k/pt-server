@@ -105,6 +105,8 @@ data class ParticipantView(
     val relationshipId: UUID?,
     val status: String,
     val creditState: String,
+    /** Gruptan ayrılan için: "trainer" (hoca çıkardı) ya da "self" (kendisi ayrıldı / reddetti); aksi hâlde null. */
+    val leftBy: String? = null,
 )
 
 data class SessionView(
@@ -139,6 +141,8 @@ data class SessionView(
     val isGroup: Boolean,
     /** Hocaya tüm katılımcılar, öğrenciye sadece kendisi (`students` de öyle). */
     val participants: List<ParticipantView>,
+    /** Öğrenci için: gruptan ayrıldıysa kimin çıkardığı ("trainer" / "self"), ders iptal olmadıysa. */
+    val leftBy: String? = null,
 )
 
 const val HISTORY_LIMIT = 50
@@ -440,6 +444,7 @@ class SessionService(
             if (seen != null && !seen.isEqual(locked.startsAt)) throw timeChanged()
             val answered = tx.update(SESSION_PARTICIPANTS)
                 .set(SESSION_PARTICIPANTS.STATUS, if (accept) "confirmed" else "cancelled")
+                .set(SESSION_PARTICIPANTS.CANCELLED_BY, me.id.takeIf { !accept })
                 .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id))
                 .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(me.id))
                 .and(SESSION_PARTICIPANTS.STATUS.eq("invited"))
@@ -759,7 +764,9 @@ class SessionService(
                 .execute()
             tx.update(SESSION_PARTICIPANTS)
                 .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                .set(SESSION_PARTICIPANTS.CANCELLED_BY, me.id)
                 .where(SESSION_PARTICIPANTS.SESSION_ID.`in`(affected))
+                .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
                 .execute()
             credits.onCancelled(tx, affected, cancelledBy = me.id, skip = alreadyLeft)
             val others = if (me.id == session.trainerId) notified else listOf(session.trainerId)
@@ -783,6 +790,7 @@ class SessionService(
             val locked = lockSession(tx, session.id)
             val left = tx.update(SESSION_PARTICIPANTS)
                 .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                .set(SESSION_PARTICIPANTS.CANCELLED_BY, me.id)
                 .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id))
                 .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(me.id))
                 .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
@@ -1075,6 +1083,7 @@ class SessionService(
             } else {
                 tx.update(SESSION_PARTICIPANTS)
                     .set(SESSION_PARTICIPANTS.STATUS, "invited")
+                    .setNull(SESSION_PARTICIPANTS.CANCELLED_BY)
                     .set(SESSION_PARTICIPANTS.RELATIONSHIP_ID, rel.id)
                     .where(own)
                     .execute()
@@ -1098,6 +1107,7 @@ class SessionService(
             }
             val removed = tx.update(SESSION_PARTICIPANTS)
                 .set(SESSION_PARTICIPANTS.STATUS, "cancelled")
+                .set(SESSION_PARTICIPANTS.CANCELLED_BY, me.id)
                 .where(SESSION_PARTICIPANTS.SESSION_ID.eq(id).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId)))
                 .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
                 .execute()
@@ -1239,6 +1249,7 @@ class SessionService(
             SESSION_WORKOUTS.NAME,
             SESSION_PARTICIPANTS.CREDIT_STATE,
             SESSION_PARTICIPANTS.STATUS,
+            SESSION_PARTICIPANTS.CANCELLED_BY,
             TRAINER_SETTINGS.CANCEL_WINDOW_HOURS,
             TRAINER_SETTINGS.LATE_CANCEL_BURNS,
             TRAINER_SETTINGS.NO_SHOW_BURNS,
@@ -1275,6 +1286,7 @@ class SessionService(
                             relationshipId = r.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID),
                             status = r.get(SESSION_PARTICIPANTS.STATUS),
                             creditState = r.get(SESSION_PARTICIPANTS.CREDIT_STATE),
+                            leftBy = leftBy(s, r.get(SESSION_PARTICIPANTS.STATUS), r.get(SESSION_PARTICIPANTS.CANCELLED_BY)),
                         )
                     }
                 }
@@ -1328,11 +1340,19 @@ class SessionService(
                 canRespondReschedule = hasOpenProposal(s) && s.proposedBy != me.id,
                 isGroup = isGroup,
                 participants = participants,
+                leftBy = if (isGroup) leftBy(s, mineRow.get(SESSION_PARTICIPANTS.STATUS), mineRow.get(SESSION_PARTICIPANTS.CANCELLED_BY)) else null,
             )
         }
     }
 
     /** Katılımcının kendi durumu: ayrıldıysa veya daveti yanıtsız geçtiyse iptal, gelmediyse gelmedi, aksi halde dersin durumu. */
+    /** Ders iptal edilmediyse, gruptan ayrılanı kimin çıkardığı. */
+    private fun leftBy(s: SessionsRecord, participantStatus: String?, cancelledBy: UUID?): String? = when {
+        participantStatus != "cancelled" || cancelledBy == null || s.status == SessionStatus.CANCELLED -> null
+        cancelledBy == s.trainerId -> "trainer"
+        else -> "self"
+    }
+
     private fun ownStatus(sessionStatus: String, participantStatus: String): String = when (participantStatus) {
         "cancelled" -> if (sessionStatus == SessionStatus.REJECTED) sessionStatus else SessionStatus.CANCELLED
         "no_show" -> SessionStatus.NO_SHOW

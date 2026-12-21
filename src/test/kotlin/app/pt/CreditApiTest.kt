@@ -270,6 +270,23 @@ class CreditApiTest {
     }
 
     @Test
+    fun `yapilan dersler hem hocanin hem ogrencinin gecmisinde gorunur`() {
+        val p = pair()
+        addPackage(p, 3)
+        val start = nextMondayAt(7)
+        val id = scheduled(p, start).single()["id"].asText()
+        t.clock.now = start.plusMinutes(90).toInstant()
+        t.sessions.completePastSessions()
+        for (who in listOf(p.student, p.trainer)) {
+            val history = t.get("/api/relationships/${p.relId}/history", who)
+            assertEquals(200, history.status, history.body.toString())
+            assertEquals(listOf(id), history.body.map { it["id"].asText() }, who)
+        }
+        val metrics = t.get("/api/relationships/${p.relId}/metrics", p.student)
+        assertEquals(1, metrics.body["completedTotal"].asInt(), metrics.body.toString())
+    }
+
+    @Test
     fun `paket gecmisi eskiden yeniye, biten pakette bitis tarihi`() {
         val p = pair()
         val pkg = addPackage(p, 2)["packages"][0]

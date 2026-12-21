@@ -17,7 +17,7 @@ class Jobs(private val sessions: SessionService, private val notifications: Noti
 
     fun start() {
         val ex = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pt-jobs").apply { isDaemon = true } }
-        ex.scheduleWithFixedDelay(::runOnce, 1, 60, TimeUnit.MINUTES)
+        ex.scheduleWithFixedDelay(::runOnce, 1, 10, TimeUnit.MINUTES)
         // Bildirimler: ders hatırlatmalarını kuyruğa yaz, kuyruğu gönder.
         ex.scheduleWithFixedDelay(::runNotifications, 10, 30, TimeUnit.SECONDS)
         executor = ex
