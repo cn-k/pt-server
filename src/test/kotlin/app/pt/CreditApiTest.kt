@@ -270,6 +270,37 @@ class CreditApiTest {
     }
 
     @Test
+    fun `paket sadece tanimlandigi andan sonra baslayan dersleri karsilar`() {
+        val p = pair()
+        val past = nextMondayAt(7)
+        scheduled(p, past)
+        t.clock.now = past.plusHours(3).toInstant()
+        t.sessions.completePastSessions()
+
+        // Ders paketsiz yapıldı; sonradan paket girilince ondan düşülmez.
+        addPackage(p, 10)
+        assertEquals(10, credits(p)["remaining"].asInt())
+
+        // Paketten sonraki ders paketten düşer.
+        scheduled(p, past.plusWeeks(1))
+        assertEquals(9, credits(p)["remaining"].asInt())
+    }
+
+    @Test
+    fun `iki paket varsa hak eski olandan dusulur`() {
+        val p = pair()
+        addPackage(p, 1)
+        t.clock.now = t.clock.now.plusSeconds(60)
+        addPackage(p, 5)
+        val start = nextMondayAt(7)
+        scheduled(p, start, weeks = 2)
+        val packages = t.get("/api/relationships/${p.relId}/credits", p.trainer).body["packages"]
+        val remainingByTotal = packages.associate { it["totalCredits"].asInt() to it["remaining"].asInt() }
+        assertEquals(0, remainingByTotal[1])
+        assertEquals(4, remainingByTotal[5])
+    }
+
+    @Test
     fun `yapilan dersler hem hocanin hem ogrencinin gecmisinde gorunur`() {
         val p = pair()
         addPackage(p, 3)

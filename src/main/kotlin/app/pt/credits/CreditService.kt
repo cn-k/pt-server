@@ -561,8 +561,9 @@ class CreditService(
         // Süresi dolmuş paket de son kullanma tarihinden önceki dersleri karşılayabilir; tarih kontrolü ders bazında yapılır.
         val pools = packageViews(tx, relationshipId)
             .filter { it.status == PackageStatus.ACTIVE && it.remaining > 0 }
-            .sortedWith(compareBy<PackageView, LocalDate?>(nullsLast()) { it.expiresOn }.thenBy { it.createdAt })
-            .map { Pool(it.id, it.createdAt.atZoneSameInstant(zone).toLocalDate(), it.expiresOn, it.remaining) }
+            // Eski paketten düşülür. Paket yalnızca tanımlandığı andan sonra başlayan dersleri karşılar.
+            .sortedBy { it.createdAt }
+            .map { Pool(it.id, it.createdAt.toInstant(), it.expiresOn, it.remaining) }
         if (pools.isEmpty()) return
 
         val candidates = tx.select(
@@ -577,13 +578,15 @@ class CreditService(
             .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.NONE))
             .and(SESSION_PARTICIPANTS.STATUS.notIn(ABSENT))
             .and(SESSIONS.STATUS.`in`(STATUS_SCHEDULED, STATUS_COMPLETED))
-            .and(SESSIONS.STARTS_AT.ge(pools.minOf { it.from }.atStartOfDay(zone).toOffsetDateTime()))
+            .and(SESSIONS.STARTS_AT.ge(pools.minOf { it.from }.atOffset(java.time.ZoneOffset.UTC)))
             .orderBy(SESSIONS.STARTS_AT)
             .fetch()
 
         for (c in candidates) {
             val date = c.value3().atZoneSameInstant(zone).toLocalDate()
-            val pool = pools.firstOrNull { it.left > 0 && !date.isBefore(it.from) && (it.until == null || !date.isAfter(it.until)) }
+            val pool = pools.firstOrNull {
+                it.left > 0 && !c.value3().toInstant().isBefore(it.from) && (it.until == null || !date.isAfter(it.until))
+            }
                 ?: continue
             pool.left--
             val done = c.value4() == STATUS_COMPLETED
@@ -592,7 +595,7 @@ class CreditService(
         }
     }
 
-    private class Pool(val id: UUID, val from: LocalDate, val until: LocalDate?, var left: Int)
+    private class Pool(val id: UUID, val from: java.time.Instant, val until: LocalDate?, var left: Int)
 
     private fun packageViews(tx: DSLContext, relationshipId: UUID): List<PackageView> {
         val packages = tx.selectFrom(PACKAGES)
