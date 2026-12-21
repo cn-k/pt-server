@@ -28,6 +28,15 @@ class PublicPagesTest {
     )
 
     @Test
+    fun `ana sayfa oturumsuz acilir ve gizlilik ile hesap silme baglantilarini verir`() {
+        val home = get("/")
+        assertEquals(200, home.statusCode())
+        assertTrue(home.body().contains("Fitle"))
+        assertTrue(home.body().contains("href=\"/privacy\""))
+        assertTrue(home.body().contains("href=\"/delete-account\""))
+    }
+
+    @Test
     fun `herkese acik sayfalar oturumsuz acilir`() {
         val privacy = get("/privacy")
         assertEquals(200, privacy.statusCode())

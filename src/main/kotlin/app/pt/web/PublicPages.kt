@@ -27,6 +27,7 @@ class PublicPages(private val info: PublicInfo) {
     }
 
     fun register(app: RoutesConfig) {
+        app.get("/") { ctx -> ctx.contentType(ContentType.HTML).result(homePage()) }
         app.get("/privacy") { ctx -> ctx.contentType(ContentType.HTML).result(privacyPage()) }
         app.get("/delete-account") { ctx -> ctx.contentType(ContentType.HTML).result(deletePage()) }
         app.get("/invite/{code}") { ctx -> ctx.contentType(ContentType.HTML).result(invitePage(ctx.pathParam("code"))) }
@@ -37,6 +38,29 @@ class PublicPages(private val info: PublicInfo) {
         .replace("[ADRES]", info.controllerAddress ?: "[ADRES]")
         .replace("[İLETİŞİM E-POSTASI]", info.contactEmail ?: "[İLETİŞİM E-POSTASI]")
         .replace("[SUNUCU SAĞLAYICISI, ÜLKE]", info.hostingProvider ?: "[SUNUCU SAĞLAYICISI, ÜLKE]")
+
+    /** Ana sayfa; mağazalardaki "web sitesi" ve "destek" adresi olarak kullanılır. */
+    private fun homePage(): String {
+        val mail = info.contactEmail?.let { "<a href=\"mailto:${esc(it)}\">${esc(it)}</a>" }
+        val stores = listOfNotNull(
+            info.playStoreUrl?.let { "<a class=\"btn\" href=\"${esc(it)}\">Google Play'den indir</a>" },
+            info.appStoreUrl?.let { "<a class=\"btn\" href=\"${esc(it)}\">App Store'dan indir</a>" },
+        ).joinToString("")
+        return page(
+            "Fitle",
+            """
+            <h1>Fitle</h1>
+            <p>Fitle, personal trainer'lar ve öğrencileri için ders takvimi, ders paketi, antrenman ve ölçüm takip uygulamasıdır.
+            Hoca öğrencisini davet eder; ders istekleri, paketler, antrenman setleri ve gelişim tek yerde tutulur.</p>
+            ${if (stores.isNotEmpty()) "<p>$stores</p>" else ""}
+            <h2>Destek</h2>
+            <p>Sorularınız, önerileriniz ve veri talepleriniz için ${mail ?: "uygulamadaki <b>Profil → Geri bildirim</b> bölümünü"} kullanabilirsiniz.</p>
+            <h2>Bağlantılar</h2>
+            <p><a href="/privacy">Gizlilik politikası ve KVKK aydınlatma metni</a><br>
+            <a href="/delete-account">Hesabı ve verileri silme</a></p>
+            """.trimIndent(),
+        )
+    }
 
     private fun privacyPage(): String {
         val body = privacy.second.joinToString("") { "<h2>${esc(it.title)}</h2>${paragraphs(fill(it.body))}" }
