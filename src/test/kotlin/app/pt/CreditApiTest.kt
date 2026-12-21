@@ -287,6 +287,39 @@ class CreditApiTest {
     }
 
     @Test
+    fun `iki hocasi olan ogrencinin hakki dersin hocasinin paketinden dusulur`() {
+        val a = pair()
+        counter++
+        val trainerB = "kredi-hoca$counter@ornek.com"
+        val code = t.createInvite(trainerB).body["code"].asText()
+        val relB = t.post("/api/invites/accept", a.student, mapOf("code" to code))
+        assertEquals(200, relB.status)
+        val b = Pair3(trainerB, a.student, relB.body["id"].asText())
+        assertTrue(a.relId != b.relId)
+
+        addPackage(a, 5)
+        addPackage(b, 3)
+
+        val start = nextMondayAt(7)
+        scheduled(a, start, weeks = 2)
+        val bLesson = scheduled(b, start.plusHours(3)).single()["id"].asText()
+
+        assertEquals(3, credits(a)["remaining"].asInt())
+        assertEquals(2, credits(b)["remaining"].asInt())
+
+        // B'nin dersi iptal olunca yalnızca B'nin hakkı geri gelir.
+        assertEquals(200, t.post("/api/sessions/$bLesson/cancel", b.trainer).status)
+        assertEquals(3, credits(a)["remaining"].asInt())
+        assertEquals(3, credits(b)["remaining"].asInt())
+
+        // Hocalar birbirinin ders sayacını ve geçmişini görmez; öğrenci iki bağlantıyı ayrı görür.
+        t.clock.now = start.plusWeeks(3).toInstant()
+        t.sessions.completePastSessions()
+        assertEquals(2, t.get("/api/relationships/${a.relId}/metrics", a.student).body["completedTotal"].asInt())
+        assertEquals(0, t.get("/api/relationships/${b.relId}/metrics", a.student).body["completedTotal"].asInt())
+    }
+
+    @Test
     fun `iki paket varsa hak eski olandan dusulur`() {
         val p = pair()
         addPackage(p, 1)
