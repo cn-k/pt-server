@@ -22,6 +22,8 @@ data class AppConfig(
     val inviteLinkBase: String,
     /** Expo hesabında push güvenliği açıksa gerekir; boşsa bildirimler anahtarsız gönderilir. */
     val expoAccessToken: String? = null,
+    /** Bundan eski uygulama sürümleri API'ye girmez (426); boşsa kontrol kapalı. Ortam değişkeni `MIN_APP_VERSION`. */
+    val minAppVersion: String? = null,
     /** Herkese açık sayfalarda görünen bilgiler (gizlilik, hesap silme, davet). */
     val publicInfo: app.pt.web.PublicInfo = app.pt.web.PublicInfo(),
 ) {
@@ -54,8 +56,9 @@ data class AppConfig(
                 db = DatabaseUrl.parse(databaseUrl, env["DATABASE_USERNAME"], env["DATABASE_PASSWORD"]),
                 authMode = authMode,
                 firebaseCredentials = env["FIREBASE_CREDENTIALS"],
-                inviteLinkBase = env["INVITE_LINK_BASE"] ?: "ptapp://invite",
+                inviteLinkBase = env["INVITE_LINK_BASE"] ?: "fitle://invite",
                 expoAccessToken = env["EXPO_ACCESS_TOKEN"]?.takeIf { it.isNotBlank() },
+                minAppVersion = env["MIN_APP_VERSION"]?.takeIf { it.isNotBlank() },
                 publicInfo = app.pt.web.PublicInfo(
                     controllerName = env["CONTROLLER_NAME"]?.takeIf { it.isNotBlank() },
                     controllerAddress = env["CONTROLLER_ADDRESS"]?.takeIf { it.isNotBlank() },

@@ -44,7 +44,7 @@ class PublicPagesTest {
         assertTrue(get("/delete-account").body().contains("Hesabımı sil"))
         val invite = get("/invite/abc234")
         assertEquals(200, invite.statusCode())
-        assertTrue(invite.body().contains("ptapp://invite/ABC234"))
+        assertTrue(invite.body().contains("fitle://invite/ABC234"))
         assertTrue(get("/invite/%3Cscript%3E").body().contains("Davet bulunamadı"))
     }
 }

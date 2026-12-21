@@ -1,5 +1,6 @@
 package app.pt
 
+import app.pt.web.AppVersionGate
 import app.pt.auth.DevTokenVerifier
 import app.pt.config.AppConfig
 import app.pt.credits.CreditService
@@ -65,7 +66,7 @@ object TestDatabase {
  * Test sunucusu: test veritabanını her test sınıfında SİLİP baştan kurar.
  * Bu yüzden TEST_DATABASE_URL (verilirse) asla geliştirme veya canlı veritabanını göstermemeli.
  */
-class TestApp : AutoCloseable {
+class TestApp(minAppVersion: String? = null) : AutoCloseable {
     val clock = MutableClock()
     val database: Database
     val sessions: SessionService
@@ -83,7 +84,7 @@ class TestApp : AutoCloseable {
         val users = UserService(database.dsl)
         val credits = CreditService(database.dsl, clock)
         val relationships = RelationshipService(database.dsl, users, credits)
-        val invites = InviteService(database.dsl, relationships, "ptapp://invite")
+        val invites = InviteService(database.dsl, relationships, "fitle://invite")
         sessions = SessionService(database.dsl, relationships, credits, clock)
         notifications = NotificationService(database.dsl, push, clock)
         app = ApiServer(
@@ -95,11 +96,21 @@ class TestApp : AutoCloseable {
             AvailabilityService(database.dsl, relationships, clock),
             AccountService(database.dsl, relationships),
             notifications,
+            versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"
     }
 
     fun get(path: String, email: String?) = send("GET", path, email, null)
+
+    /** Uygulama sürümü başlığıyla (X-App-Version) istek; sürüm kapısını denemek için. */
+    fun getWithVersion(path: String, email: String, version: String?): Response {
+        val builder = HttpRequest.newBuilder(URI("$baseUrl$path")).header("Authorization", "Bearer dev:$email")
+        if (version != null) builder.header("X-App-Version", version)
+        val response = http.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString())
+        val json = if (response.body().isBlank()) mapper.createObjectNode() else mapper.readTree(response.body())
+        return Response(response.statusCode(), json)
+    }
 
     /** Davet göndermek için ad soyad gerekir (e-posta dev modunda zaten doğrulanmış sayılır). */
     fun readyToInvite(email: String) = patch("/api/me", email, mapOf("displayName" to "Hoca ${email.substringBefore('@')}"))

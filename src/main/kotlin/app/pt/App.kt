@@ -102,6 +102,7 @@ class ApiServer(
     private val accounts: AccountService,
     private val notifications: NotificationService,
     private val publicPages: app.pt.web.PublicPages = app.pt.web.PublicPages(app.pt.web.PublicInfo()),
+    private val versionGate: app.pt.web.AppVersionGate = app.pt.web.AppVersionGate(null),
 ) {
     fun create(): Javalin {
         return Javalin.create { cfg ->
@@ -114,6 +115,7 @@ class ApiServer(
 
     private fun routes(app: RoutesConfig) {
         app.before("/api/*") { ctx ->
+            versionGate.check(ctx.header("X-App-Version"))
             val header = ctx.header("Authorization") ?: throw unauthorized()
             if (!header.startsWith("Bearer ")) throw unauthorized()
             val principal = verifier.verify(header.removePrefix("Bearer ").trim())

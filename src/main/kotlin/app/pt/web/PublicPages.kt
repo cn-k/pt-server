@@ -89,7 +89,7 @@ class PublicPages(private val info: PublicInfo) {
     private fun invitePage(rawCode: String): String {
         val code = rawCode.uppercase().takeIf { it.matches(Regex("[A-Z0-9]{4,12}")) }
             ?: return page("Davet", "<h1>Davet bulunamadı</h1><p>Bu bağlantı geçersiz. Hocanızdan yeni bir davet isteyin.</p>")
-        val open = "ptapp://invite/$code"
+        val open = "fitle://invite/$code"
         val stores = listOfNotNull(
             info.playStoreUrl?.let { "<a class=\"btn alt\" href=\"${esc(it)}\">Google Play'den indir</a>" },
             info.appStoreUrl?.let { "<a class=\"btn alt\" href=\"${esc(it)}\">App Store'dan indir</a>" },
