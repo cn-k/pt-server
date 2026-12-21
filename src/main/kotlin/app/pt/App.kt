@@ -35,6 +35,7 @@ import app.pt.programs.ProgressService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.AssignProgramRequest
+import app.pt.relationships.CalendarSharingRequest
 import app.pt.relationships.ProgramSharingRequest
 import app.pt.relationships.SetPermissionRequest
 import app.pt.relationships.CreateRelationshipRequest
@@ -260,6 +261,19 @@ class ApiServer(
         }
         app.put("/api/relationships/{id}/program-sharing") { ctx ->
             ctx.json(relationships.setProgramSharing(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramSharingRequest>()))
+        }
+        app.put("/api/relationships/{id}/calendar-sharing") { ctx ->
+            ctx.json(relationships.setCalendarSharing(ctx.user(), ctx.uuidParam("id"), ctx.body<CalendarSharingRequest>()))
+        }
+        app.get("/api/relationships/{id}/busy") { ctx ->
+            ctx.json(
+                sessions.trainerBusy(
+                    ctx.user(), ctx.uuidParam("id"), ctx.timeQuery("from"), ctx.timeQuery("to"),
+                    ctx.queryParam("ignore")?.let {
+                        try { UUID.fromString(it) } catch (_: IllegalArgumentException) { throw badRequest("invalid_id", "Geçersiz kimlik") }
+                    },
+                ),
+            )
         }
         app.post("/api/relationships/{id}/end") { ctx ->
             ctx.json(relationships.end(ctx.user(), ctx.uuidParam("id")))

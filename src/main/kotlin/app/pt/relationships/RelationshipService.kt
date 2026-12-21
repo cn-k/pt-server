@@ -65,6 +65,8 @@ data class RelationshipView(
     val assignedProgram: ProgramRef?,
     /** Hoca programın ayrıntılarını öğrenciye gösteriyor mu (GET /api/relationships/{id}/program). */
     val programShared: Boolean,
+    /** Hoca, öğrencinin kendi dolu/boş saatlerini görmesine izin veriyor mu (GET /api/relationships/{id}/busy). */
+    val calendarShared: Boolean,
     /** Bu kullanıcı bu bağlantıda ölçüm ekleyebilir mi ([MeasurementPolicy]). */
     val canAddMeasurement: Boolean,
     /** Sadece aktif bağlantıda hocaya: öğrencinin henüz görmediği bir sağlık formu var. */
@@ -81,6 +83,8 @@ data class ProgramRef(val id: UUID, val name: String, val dayNames: List<String>
 data class AssignProgramRequest(val programId: UUID?)
 
 data class ProgramSharingRequest(val shared: Boolean?)
+
+data class CalendarSharingRequest(val shared: Boolean?)
 
 data class SetPermissionRequest(val permission: String?)
 
@@ -420,6 +424,19 @@ class RelationshipService(
         return get(me, id)
     }
 
+    /** Hoca, öğrencinin kendi dolu/boş saatlerini görmesine izin verir veya kapatır. */
+    fun setCalendarSharing(me: User, id: UUID, body: CalendarSharingRequest): RelationshipView {
+        val shared = body.shared ?: throw badRequest("invalid_shared", "shared alanı gerekli")
+        val rel = loadForParty(me, id)
+        if (rel.trainerId != me.id) throw forbidden("Sadece hoca takvim paylaşımını değiştirebilir")
+        if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
+        dsl.update(RELATIONSHIPS)
+            .set(RELATIONSHIPS.CALENDAR_SHARED, shared)
+            .where(RELATIONSHIPS.ID.eq(id))
+            .execute()
+        return get(me, id)
+    }
+
     /** Hoca, öğrencinin set girip giremeyeceğini seçer. */
     fun setSetPermission(me: User, id: UUID, body: SetPermissionRequest): RelationshipView {
         val permission = body.permission?.takeIf { it in SetPermission.ALL }
@@ -518,6 +535,7 @@ class RelationshipService(
         trainerUsesPackages = trainerUsesPackages,
         assignedProgram = assignedProgram,
         programShared = rel.programShared,
+        calendarShared = rel.calendarShared,
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
         parqReviewNeeded = parqReviewNeeded,
         setPermission = rel.setPermission,

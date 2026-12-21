@@ -147,6 +147,9 @@ data class SessionView(
 
 const val HISTORY_LIMIT = 50
 
+/** Hocanın dolu bir saat aralığı; ders ayrıntısı içermez. */
+data class BusyView(val startsAt: OffsetDateTime, val endsAt: OffsetDateTime)
+
 /** Bir bağlantının ders metrikleri; mevcut derslerden hesaplanır. */
 data class RelationshipMetrics(
     val completedTotal: Int,
@@ -169,6 +172,29 @@ class SessionService(
     private val clock: Clock = Clock.systemUTC(),
 ) {
     private val zone = SessionRules.ZONE
+
+    /**
+     * Hocanın dolu saatleri (ders ayrıntısı olmadan). Hoca her zaman görür; öğrenci sadece hoca
+     * takvimi paylaştıysa. [ignore]: saati değiştirilen ders kendini dolu saymasın.
+     */
+    fun trainerBusy(me: User, relationshipId: UUID, from: OffsetDateTime?, to: OffsetDateTime?, ignore: UUID?): List<BusyView> {
+        val rel = relationships.requireActiveForParty(me, relationshipId)
+        if (rel.trainerId != me.id && !rel.calendarShared) throw forbidden("Hocan takvimini paylaşmadı")
+        val start = from ?: throw badRequest("invalid_range", "from parametresi gerekli")
+        val end = to ?: throw badRequest("invalid_range", "to parametresi gerekli")
+        if (!end.isAfter(start)) throw badRequest("invalid_range", "to, from'dan sonra olmalı")
+        if (Duration.between(start, end).toDays() > SessionRules.MAX_LIST_RANGE_DAYS) {
+            throw badRequest("invalid_range", "En fazla ${SessionRules.MAX_LIST_RANGE_DAYS} günlük aralık istenebilir")
+        }
+        return dsl.select(SESSIONS.STARTS_AT, SESSIONS.ENDS_AT).from(SESSIONS)
+            .where(SESSIONS.TRAINER_ID.eq(rel.trainerId))
+            .and(SESSIONS.STATUS.`in`(SessionStatus.OCCUPYING))
+            .and(SESSIONS.STARTS_AT.lt(end))
+            .and(SESSIONS.ENDS_AT.gt(start))
+            .let { q -> if (ignore != null) q.and(SESSIONS.ID.ne(ignore)) else q }
+            .orderBy(SESSIONS.STARTS_AT)
+            .fetch { BusyView(it.value1(), it.value2()) }
+    }
 
     fun list(me: User, from: OffsetDateTime?, to: OffsetDateTime?): List<SessionView> {
         val start = from ?: throw badRequest("invalid_range", "from parametresi gerekli")

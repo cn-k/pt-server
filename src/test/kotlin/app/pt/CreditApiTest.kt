@@ -320,6 +320,37 @@ class CreditApiTest {
     }
 
     @Test
+    fun `dolu saatleri hoca her zaman, ogrenci sadece hoca paylastiysa gorur`() {
+        val p = pair()
+        val start = nextMondayAt(9)
+        val id = scheduled(p, start).single()["id"].asText()
+        fun enc(x: ZonedDateTime) = java.net.URLEncoder.encode(x.toOffsetDateTime().toString(), "UTF-8")
+        val range = "from=${enc(start.minusHours(1))}&to=${enc(start.plusHours(5))}"
+        fun busy(who: String, extra: String = "") = t.get("/api/relationships/${p.relId}/busy?$range$extra", who)
+
+        // Hoca kendi dolu saatini görür; ders ayrıntısı yok.
+        val own = busy(p.trainer)
+        assertEquals(200, own.status, own.body.toString())
+        assertEquals(1, own.body.size())
+        assertEquals(setOf("startsAt", "endsAt"), own.body[0].fieldNames().asSequence().toSet())
+        // Saati değiştirilen ders kendini dolu saymaz.
+        assertEquals(0, busy(p.trainer, "&ignore=$id").body.size())
+
+        // Öğrenci: paylaşılmadıysa yasak, paylaşılınca görür; yalnızca hoca değiştirebilir.
+        assertEquals(403, busy(p.student).status)
+        assertEquals(403, t.put("/api/relationships/${p.relId}/calendar-sharing", p.student, mapOf("shared" to true)).status)
+        val shared = t.put("/api/relationships/${p.relId}/calendar-sharing", p.trainer, mapOf("shared" to true))
+        assertEquals(200, shared.status, shared.body.toString())
+        assertTrue(shared.body["calendarShared"].asBoolean())
+        assertEquals(1, busy(p.student).body.size())
+
+        // Başka bir hocanın dolu saatleri bu bağlantıdan görünmez.
+        val other = pair()
+        assertEquals(0, t.get("/api/relationships/${other.relId}/busy?$range", other.trainer).body.size())
+        assertEquals(404, t.get("/api/relationships/${p.relId}/busy?$range", other.student).status)
+    }
+
+    @Test
     fun `iki paket varsa hak eski olandan dusulur`() {
         val p = pair()
         addPackage(p, 1)
