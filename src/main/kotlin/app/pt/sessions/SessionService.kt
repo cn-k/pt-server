@@ -346,9 +346,9 @@ class SessionService(
                     .set(SESSION_SERIES.STATUS, SeriesStatus.REQUESTED)
                     .set(SESSION_SERIES.REQUESTED_BY, me.id)
                     .execute()
-                occurrences(firstDate, localStart.toLocalTime(), generateUntil).map { start ->
-                    insertSession(tx, plan, start, SessionStatus.REQUESTED, seriesId)
-                }
+                val starts = occurrences(firstDate, localStart.toLocalTime(), generateUntil)
+                if (me.id == rel.studentId) requireWorkingHours(tx, rel.trainerId, starts, duration)
+                starts.map { start -> insertSession(tx, plan, start, SessionStatus.REQUESTED, seriesId) }
             } else {
                 listOf(insertSession(tx, plan, startsAt, SessionStatus.REQUESTED, seriesId = null))
             }
@@ -610,6 +610,9 @@ class SessionService(
             val date = row.startsAt.atZoneSameInstant(zone).toLocalDate().plusDays(days)
             row to ZonedDateTime.of(date, target.toLocalTime(), zone).toOffsetDateTime()
         }
+        if (me.id != session.trainerId) {
+            requireWorkingHours(tx, session.trainerId, moves.map { it.second }, Duration.between(session.startsAt, session.endsAt).toMinutes().toInt())
+        }
         lockParticipants(tx, session)
         val ids = rows.map { it.id }
         // Serinin dersleri birbirinin eski saatine taşınabilir; kısıta takılmamak için taşıma yönünün ucundan başlanır.
@@ -699,6 +702,10 @@ class SessionService(
             if (!hasOpenProposal(session)) throw conflict("not_pending", "Bekleyen bir saat değişikliği yok")
             if (session.proposedBy != me.id) throw forbidden("Sadece isteği gönderen geri çekebilir")
             clearProposal(tx, id)
+            notifyCounterpart(
+                tx, me, session, "Saat değişikliği isteği geri çekildi",
+                "Ders ${NotificationService.dayTime(session.startsAt)} saatinde kalıyor",
+            )
         }
         return byIds(me, listOf(id)).single()
     }
@@ -706,6 +713,19 @@ class SessionService(
     /** Eski ya da önerilen saat geçtiyse teklif kendiliğinden düşer. */
     private fun hasOpenProposal(s: SessionsRecord): Boolean =
         s.status == SessionStatus.SCHEDULED && s.proposedStartsAt != null && isFuture(s.startsAt) && isFuture(s.proposedStartsAt)
+
+    /**
+     * Öğrencinin istediği her dersin hocanın çalışma saatine sığdığını kontrol eder. Seride haftaya özel çalışma düzeni
+     * olan haftalar farklı olabileceği için her hafta ayrı bakılır; birden fazla dersse hata mesajı tarihi söyler.
+     */
+    private fun requireWorkingHours(tx: DSLContext, trainerId: UUID, starts: List<OffsetDateTime>, durationMinutes: Int) {
+        for (start in starts) {
+            val local = start.atZoneSameInstant(zone)
+            val problem = AvailabilityService.violation(tx, trainerId, local, durationMinutes) ?: continue
+            val prefix = if (starts.size > 1) "${local.format(DATE)} dersi: " else ""
+            throw badRequest("outside_working_hours", prefix + problem)
+        }
+    }
 
     private fun isFuture(time: OffsetDateTime) = time.toInstant().isAfter(clock.instant())
 
@@ -1414,6 +1434,7 @@ class SessionService(
     companion object {
         const val MAX_GROUP_SIZE = 12
         private val ATTENDANCE_STATUSES = listOf(SessionStatus.SCHEDULED, SessionStatus.COMPLETED, SessionStatus.NO_SHOW)
+        private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy")
         private val FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
     }
 }

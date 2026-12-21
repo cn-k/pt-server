@@ -185,4 +185,67 @@ class RescheduleApiTest {
         assertEquals(200, answer(ids[0], p.student, true, half).status)
         same(monday(10).plusWeeks(1), session(ids[1], p.student)["startsAt"])
     }
+
+    private fun slot(weekday: Int, start: String, end: String) = mapOf("weekday" to weekday, "start" to start, "end" to end)
+
+    /** Hoca her pazartesi 09:00-20:00 çalışır, sadece `week` haftasında pazartesi 09:00-12:00. */
+    private fun shortMondayIn(p: Pair3, week: LocalDate) {
+        val all = t.put("/api/me/availability", p.trainer, mapOf("slots" to listOf(slot(1, "09:00", "20:00")), "restricted" to true))
+        assertEquals(200, all.status, all.body.toString())
+        val special = t.put("/api/me/availability", p.trainer, mapOf("slots" to listOf(slot(1, "09:00", "12:00")), "week" to week.toString()))
+        assertEquals(200, special.status, special.body.toString())
+    }
+
+    @Test
+    fun `seri isteginde her haftanin calisma saati ayri kontrol edilir`() {
+        val p = pair()
+        val secondWeek = monday(15).toLocalDate().plusWeeks(1)
+        shortMondayIn(p, secondWeek)
+
+        val body = mapOf(
+            "relationshipId" to p.relId,
+            "startsAt" to iso(monday(15)),
+            "repeatWeekly" to true,
+            "repeatUntil" to monday(15).toLocalDate().plusWeeks(2).toString(),
+        )
+        val rejected = t.post("/api/sessions", p.student, body)
+        assertEquals(400, rejected.status, rejected.body.toString())
+        assertEquals("outside_working_hours", rejected.body["error"]["code"].asText())
+        val date = secondWeek.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        assertTrue(rejected.body["error"]["message"].asText().startsWith("$date dersi: "), rejected.body.toString())
+
+        // Her haftaya sığan saat sorun değil.
+        assertEquals(201, t.post("/api/sessions", p.student, body + ("startsAt" to iso(monday(10)))).status)
+    }
+
+    @Test
+    fun `ogrenci bekleyen seriyi tasirken her hafta kontrol edilir`() {
+        val p = pair()
+        val ids = request(p, monday(10), weeks = 3)
+        shortMondayIn(p, monday(10).toLocalDate().plusWeeks(2))
+
+        val moved = move(ids[0], p.student, monday(15))
+        assertEquals(400, moved.status, moved.body.toString())
+        assertEquals("outside_working_hours", moved.body["error"]["code"].asText())
+        ids.forEachIndexed { i, id -> same(monday(10).plusWeeks(i.toLong()), session(id, p.student)["startsAt"]) }
+
+        // Hoca taşırsa çalışma saati sınırı uygulanmaz.
+        assertEquals(200, move(ids[0], p.trainer, monday(15)).status)
+    }
+
+    @Test
+    fun `saat degisikligi geri cekilince karsi tarafa bildirim gider`() {
+        val p = pair()
+        val token = "ExponentPushToken[saat-ogrenci$counter]"
+        assertEquals(204, t.put("/api/me/push-token", p.student, mapOf("token" to token, "platform" to "ios")).status)
+        val id = scheduled(p, monday(10)).single()
+
+        assertEquals(200, move(id, p.trainer, monday(15)).status)
+        assertEquals(200, t.delete("/api/sessions/$id/reschedule", p.trainer).status)
+        t.notifications.sendPending()
+        val last = t.push.sent.filter { it.token == token }.last()
+        assertEquals("Saat değişikliği isteği geri çekildi", last.title)
+        assertTrue(last.body.contains("10:00"), last.body)
+        assertEquals(id, last.data["sessionId"])
+    }
 }
