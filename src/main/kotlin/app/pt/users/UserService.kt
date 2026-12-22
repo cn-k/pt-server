@@ -39,6 +39,8 @@ data class User(
     val healthDataConsent: Boolean = false,
     /** E-posta adresinin bu kişiye ait olduğu doğrulandı mı (Firebase). */
     val emailVerified: Boolean = false,
+    /** Hoca: atanmış programı olan öğrencilerin derslerine sıradaki antrenman dersten ~24 saat önce otomatik eklensin mi (varsayılan kapalı). */
+    val autoWorkout: Boolean = false,
 )
 
 /** Karşı tarafın profili; sadece aktif bağlantıda gösterilir. */
@@ -64,6 +66,7 @@ data class UpdateMeRequest(
     val phone: String? = null,
     /** true: ölçümler için açık rıza; false: rızayı geri alır ve kişinin ölçümleri silinir. */
     val healthDataConsent: Boolean? = null,
+    val autoWorkout: Boolean? = null,
 )
 
 data class PrivacyConsentRequest(val version: String?)
@@ -135,7 +138,7 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
     /** Sadece gönderilen alanlar değişir; en az biri gönderilmelidir. */
     fun updateMe(user: User, request: UpdateMeRequest): User {
         val r = request
-        if (listOf(r.displayName, r.isTrainer, r.acceptsEmailRequests, r.birthDate, r.gender, r.phone, r.healthDataConsent).all { it == null }) {
+        if (listOf(r.displayName, r.isTrainer, r.acceptsEmailRequests, r.birthDate, r.gender, r.phone, r.healthDataConsent, r.autoWorkout).all { it == null }) {
             throw badRequest("empty_update", "Değiştirilecek bir alan gönderin")
         }
         val name = r.displayName?.trim()
@@ -181,6 +184,7 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
                 .set(USERS.DISPLAY_NAME, name ?: user.displayName)
             .set(USERS.IS_TRAINER, r.isTrainer ?: user.isTrainer)
             .set(USERS.ACCEPTS_EMAIL_REQUESTS, r.acceptsEmailRequests ?: user.acceptsEmailRequests)
+            .set(USERS.AUTO_WORKOUT, r.autoWorkout ?: user.autoWorkout)
             .set(USERS.BIRTH_DATE, birthDate)
             .set(USERS.GENDER, gender)
                 .set(USERS.PHONE, phone)
@@ -234,6 +238,7 @@ fun UsersRecord.toUser() = User(
     privacyAcceptedVersion = privacyAcceptedVersion,
     healthDataConsent = healthConsentAt != null,
     emailVerified = emailVerified,
+    autoWorkout = autoWorkout,
 )
 
 fun UsersRecord.toContactProfile() = ContactProfile(id, displayName, email, birthDate, gender, phone)

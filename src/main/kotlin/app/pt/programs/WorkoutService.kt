@@ -17,6 +17,7 @@ import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.SESSION_WORKOUTS
 import app.pt.db.generated.Tables.SESSION_WORKOUT_EXERCISES
+import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.SessionsRecord
 import app.pt.relationships.RelationshipStatus
 import app.pt.sessions.SessionRules
@@ -152,33 +153,49 @@ class WorkoutService(
     /**
      * Ayarı ("otomatik antrenman") açık, aktif ilişkilerde 24 saat içinde başlayacak, onaylı ve antrenmanı olmayan derslere
      * atanmış programın sıradaki gününü ekler. Dersler başlangıç sırasıyla işlenir, böylece art arda dersler art arda günleri alır;
-     * iptal edilen ders hiç eklenmediği için sırayı ilerletmez. Yinelenen çalışma zararsızdır. Eklenen antrenman sayısını döner.
+     * iptal edilen ders hiç eklenmediği için sırayı ilerletmez. Sıra değişirse (araya ders eklendi, önceki ders gelinmedi vb.) otomatik
+     * eklenmiş, seti olmayan antrenmanlar yeni sıraya göre yenilenir; hocanın seçtiği ya da kaldırdığı antrenmana dokunulmaz.
+     * Yinelenen çalışma zararsızdır. Eklenen ya da yenilenen antrenman sayısını döner.
      */
     fun attachUpcoming(): Int {
         val now = OffsetDateTime.ofInstant(clock.instant(), zone)
-        val hasWorkout = DSL.exists(
+        fun workoutOf() = SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID).and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID))
+        val hasWorkout = DSL.exists(DSL.selectOne().from(SESSION_WORKOUTS).where(workoutOf()))
+        val hasSets = DSL.exists(
             DSL.selectOne().from(SESSION_WORKOUTS)
-                .where(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID)).and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID)),
+                .join(SESSION_WORKOUT_EXERCISES).on(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(SESSION_WORKOUTS.ID))
+                .join(LOGGED_SETS).on(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(SESSION_WORKOUT_EXERCISES.ID))
+                .where(workoutOf()),
         )
+        val autoUntouched = DSL.exists(
+            DSL.selectOne().from(SESSION_WORKOUTS).where(workoutOf()).and(SESSION_WORKOUTS.AUTO_ASSIGNED.isTrue),
+        ).and(DSL.not(hasSets))
         val candidates = dsl.select(SESSIONS.ID, SESSION_PARTICIPANTS.STUDENT_ID)
             .from(SESSIONS)
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
             .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+            .join(USERS).on(USERS.ID.eq(SESSIONS.TRAINER_ID))
             .where(SESSIONS.STATUS.eq(SessionStatus.SCHEDULED))
             .and(SESSIONS.STARTS_AT.gt(now)).and(SESSIONS.STARTS_AT.le(now.plusHours(AUTO_ATTACH_HOURS)))
             .and(SESSION_PARTICIPANTS.STATUS.eq("confirmed"))
-            .and(RELATIONSHIPS.AUTO_WORKOUT.isTrue).and(RELATIONSHIPS.STATUS.eq(RelationshipStatus.ACTIVE))
+            .and(USERS.AUTO_WORKOUT.isTrue).and(RELATIONSHIPS.STATUS.eq(RelationshipStatus.ACTIVE))
             .and(RELATIONSHIPS.ASSIGNED_PROGRAM_ID.isNotNull)
-            .and(DSL.not(hasWorkout))
+            // Antrenmanı olmayan dersler (hoca kaldırdıysa hariç) ve otomatik eklenmiş, seti olmayan, hoca değiştirmemiş antrenmanlar.
+            .and(DSL.not(hasWorkout).and(SESSION_PARTICIPANTS.WORKOUT_AUTO_SKIPPED.isFalse).or(autoUntouched))
             .orderBy(SESSIONS.STARTS_AT, SESSIONS.ID)
             .fetch()
-        var attached = 0
+        var changed = 0
         for (row in candidates) {
             val session = dsl.selectFrom(SESSIONS).where(SESSIONS.ID.eq(row.get(SESSIONS.ID))).fetchOne() ?: continue
             val studentId = row.get(SESSION_PARTICIPANTS.STUDENT_ID)
             val day = suggestFor(session, studentId) ?: continue
-            attached += dsl.transactionResult { cfg ->
+            val current = dsl.select(SESSION_WORKOUTS.ID, SESSION_WORKOUTS.PROGRAM_DAY_ID).from(SESSION_WORKOUTS)
+                .where(SESSION_WORKOUTS.SESSION_ID.eq(session.id)).and(SESSION_WORKOUTS.STUDENT_ID.eq(studentId)).fetchOne()
+            // Araya ders eklenmesi gibi sıra değişince otomatik eklenen antrenman yeni sıraya göre yenilenir.
+            if (current != null && current.get(SESSION_WORKOUTS.PROGRAM_DAY_ID) == day.programDayId) continue
+            changed += dsl.transactionResult { cfg ->
                 val tx = cfg.dsl()
+                if (current != null) deleteExisting(tx, session.id, studentId)
                 val workoutId = UUID.randomUUID()
                 val inserted = tx.insertInto(SESSION_WORKOUTS)
                     .set(SESSION_WORKOUTS.ID, workoutId)
@@ -194,7 +211,7 @@ class WorkoutService(
                 inserted
             }
         }
-        return attached
+        return changed
     }
 
     private fun requireOwnProgram(me: User, programId: UUID) {
@@ -254,10 +271,6 @@ class WorkoutService(
             .from(PROGRAM_DAYS).where(PROGRAM_DAYS.PROGRAM_ID.eq(programId)).orderBy(PROGRAM_DAYS.POSITION).fetch()
         if (days.isEmpty()) return null
 
-        val hasSets = DSL.exists(
-            DSL.selectOne().from(SESSION_WORKOUT_EXERCISES).join(LOGGED_SETS).on(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(SESSION_WORKOUT_EXERCISES.ID))
-                .where(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(SESSION_WORKOUTS.ID)),
-        )
         val lastDayId = dsl.select(SESSION_WORKOUTS.PROGRAM_DAY_ID)
             .from(SESSION_WORKOUTS)
             .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_WORKOUTS.SESSION_ID))
@@ -269,8 +282,8 @@ class WorkoutService(
             .and(SESSION_WORKOUTS.PROGRAM_DAY_ID.`in`(days.map { it.get(PROGRAM_DAYS.ID) }))
             .and(SESSIONS.STARTS_AT.lt(session.startsAt))
             .and(
-                SESSIONS.STATUS.eq(SessionStatus.SCHEDULED)
-                    .or(SESSIONS.STATUS.eq(SessionStatus.COMPLETED).and(hasSets)),
+                SESSIONS.STATUS.eq(SessionStatus.SCHEDULED).and(SESSION_PARTICIPANTS.STATUS.eq("confirmed"))
+                    .or(SESSIONS.STATUS.eq(SessionStatus.COMPLETED).and(SESSION_PARTICIPANTS.STATUS.eq("attended"))),
             )
             .orderBy(SESSIONS.STARTS_AT.desc())
             .limit(1)
@@ -456,7 +469,13 @@ class WorkoutService(
     fun detach(me: User, sessionId: UUID, studentId: UUID? = null): WorkoutEnvelope {
         val access = access(me, sessionId, studentId)
         if (!access.isTrainer) throw forbidden("Antrenmanı sadece hoca kaldırabilir")
-        dsl.transaction { cfg -> deleteExisting(cfg.dsl(), sessionId, access.studentId) }
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            deleteExisting(tx, sessionId, access.studentId)
+            // Hoca bilerek kaldırdı: otomatik ekleme bu derste öğrenci için tekrar eklemez.
+            tx.update(SESSION_PARTICIPANTS).set(SESSION_PARTICIPANTS.WORKOUT_AUTO_SKIPPED, true)
+                .where(SESSION_PARTICIPANTS.SESSION_ID.eq(sessionId)).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(access.studentId)).execute()
+        }
         return WorkoutEnvelope(null)
     }
 
