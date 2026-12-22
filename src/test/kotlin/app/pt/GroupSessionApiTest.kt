@@ -234,6 +234,8 @@ class GroupSessionApiTest {
         assertEquals(g.b.userId, b["studentId"].asText())
         val set = mapOf("weightKg" to 40, "reps" to 8)
         val own = a["exercises"][0]["id"].asText()
+        // Set girişi ders başlayınca açılır.
+        t.clock.now = monday(10).plusMinutes(1).toInstant()
         assertEquals(200, t.put("$path/exercises/$own/sets/1", g.a.email, set).status)
         // Başka öğrencinin egzersizine set girilemez; studentId öğrencide dikkate alınmaz.
         val other = b["exercises"][0]["id"].asText()
@@ -277,6 +279,7 @@ class GroupSessionApiTest {
 
         // Başka öğrencide seti girilmiş hareket onda kalır.
         val bRow = of(g.b)[1]["id"].asText()
+        t.clock.now = monday(10).plusMinutes(1).toInstant()
         assertEquals(200, t.put("$path/exercises/$bRow/sets/1", g.b.email, mapOf("weightKg" to 20, "reps" to 5)).status)
         assertEquals(200, t.delete("$path/exercises/$row?$everyone", g.trainer).status)
         assertEquals(listOf(second), names(g.a))

@@ -69,6 +69,8 @@ data class RelationshipView(
     val calendarShared: Boolean,
     /** Hoca, ölçüm ekranındaki renkli değerlendirmeyi öğrencinin de görmesine izin veriyor mu. */
     val measurementEvalShared: Boolean,
+    /** Hoca, atanmış programdan sıradaki antrenmanın dersten ~24 saat önce kendiliğinden eklenmesini açtı mı. */
+    val autoWorkout: Boolean,
     /** Bu kullanıcı bu bağlantıda ölçüm ekleyebilir mi ([MeasurementPolicy]). */
     val canAddMeasurement: Boolean,
     /** Sadece aktif bağlantıda hocaya: öğrencinin henüz görmediği bir sağlık formu var. */
@@ -91,6 +93,8 @@ data class ProgramSharingRequest(val shared: Boolean?)
 data class CalendarSharingRequest(val shared: Boolean?)
 
 data class MeasurementEvaluationRequest(val shared: Boolean?)
+
+data class AutoWorkoutRequest(val enabled: Boolean?)
 
 data class SetPermissionRequest(val permission: String?)
 
@@ -457,6 +461,19 @@ class RelationshipService(
         return get(me, id)
     }
 
+    /** Hoca, programdan sıradaki antrenmanın derslere otomatik eklenmesini açar veya kapatır. */
+    fun setAutoWorkout(me: User, id: UUID, body: AutoWorkoutRequest): RelationshipView {
+        val enabled = body.enabled ?: throw badRequest("invalid_enabled", "enabled alanı gerekli")
+        val rel = loadForParty(me, id)
+        if (rel.trainerId != me.id) throw forbidden("Sadece hoca otomatik antrenman ayarını değiştirebilir")
+        if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
+        dsl.update(RELATIONSHIPS)
+            .set(RELATIONSHIPS.AUTO_WORKOUT, enabled)
+            .where(RELATIONSHIPS.ID.eq(id))
+            .execute()
+        return get(me, id)
+    }
+
     /** Hoca, öğrencinin set girip giremeyeceğini seçer. */
     fun setSetPermission(me: User, id: UUID, body: SetPermissionRequest): RelationshipView {
         val permission = body.permission?.takeIf { it in SetPermission.ALL }
@@ -558,6 +575,7 @@ class RelationshipService(
         programShared = rel.programShared,
         calendarShared = rel.calendarShared,
         measurementEvalShared = rel.measurementEvalShared,
+        autoWorkout = rel.autoWorkout,
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
         parqReviewNeeded = parqReviewNeeded,
         parqMissing = parqMissing,

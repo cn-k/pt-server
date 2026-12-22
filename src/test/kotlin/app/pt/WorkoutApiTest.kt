@@ -4,6 +4,7 @@ import app.pt.sessions.SessionRules
 import com.fasterxml.jackson.databind.JsonNode
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.TestInstance
 import java.math.BigDecimal
 import java.time.DayOfWeek
@@ -29,6 +30,11 @@ class WorkoutApiTest {
 
     @AfterAll
     fun tearDown() = t.close()
+
+    @BeforeEach
+    fun resetClock() {
+        t.clock.now = Instant.now()
+    }
 
     private data class Pair(val trainer: String, val student: String, val relId: String)
 
@@ -61,6 +67,12 @@ class WorkoutApiTest {
         val res = t.post("/api/programs", trainer, body)
         assertEquals(201, res.status, res.body.toString())
         return res.body
+    }
+
+    /** Set girişi ders başlayınca açıldığı için saati dersin başlangıcından bir dakika sonrasına alır. */
+    private fun begin(p: Pair, sessionId: String) {
+        val startsAt = java.time.OffsetDateTime.parse(t.get("/api/sessions/$sessionId", p.trainer).body["startsAt"].asText()).toInstant()
+        t.clock.now = startsAt.plus(Duration.ofMinutes(1))
     }
 
     /** Planlanmış (onaylanmış) bir ders oluşturur. weekOffset ile farklı haftalara konur. */
@@ -178,6 +190,7 @@ class WorkoutApiTest {
         val plank = workout["exercises"][1]["id"].asText()
         val base = "/api/sessions/$sessionId/workout/exercises"
 
+        begin(p, sessionId)
         assertEquals(200, t.put("$base/$curl/sets/1", p.student, mapOf("weightKg" to 10, "reps" to 10)).status)
         assertEquals(200, t.put("$base/$curl/sets/2", p.student, mapOf("weightKg" to 10, "reps" to 8)).status)
         // Aynı set tekrar girilirse üzerine yazılır.
@@ -216,6 +229,7 @@ class WorkoutApiTest {
             t.put("/api/relationships/${p.relId}/set-permission", email, mapOf("permission" to value)).status
         fun workout(email: String) = t.get("/api/sessions/$sessionId/workout", email).body["workout"]
 
+        begin(p, sessionId)
         assertEquals("allow", rel(p.student)["setPermission"].asText())
         assertEquals(403, permission("allow", p.student))
         assertEquals(400, permission("x"))
@@ -298,6 +312,7 @@ class WorkoutApiTest {
         // İlk derste Pull'un seti girilir; ikinci derste Push eklenir ama set girilmez.
         val w = t.put("/api/sessions/${sessions[0]}/workout", p.trainer, mapOf("programDayId" to pull)).body["workout"]
         val curl = w["exercises"][0]["id"].asText()
+        begin(p, sessions[0])
         assertEquals(200, t.put("/api/sessions/${sessions[0]}/workout/exercises/$curl/sets/1", p.student, mapOf("weightKg" to 10, "reps" to 10)).status)
         assertEquals(200, t.put("/api/sessions/${sessions[1]}/workout", p.trainer, mapOf("programDayId" to push)).status)
 
@@ -359,6 +374,152 @@ class WorkoutApiTest {
     }
 
     @Test
+    fun `set girisi dersin baslangicindan 15 dakika oncesine kadar kapalidir`() {
+        val p = pair()
+        val dayId = pullDayProgram(p.trainer)["days"][0]["id"].asText()
+        val sessionId = scheduledSession(p)
+        val workout = t.put("/api/sessions/$sessionId/workout", p.trainer, mapOf("programDayId" to dayId)).body["workout"]
+        val exercise = workout["exercises"][0]["id"].asText()
+        val path = "/api/sessions/$sessionId/workout/exercises/$exercise/sets/1"
+        val set = mapOf("weightKg" to 10, "reps" to 10)
+        val startsAt = java.time.OffsetDateTime.parse(t.get("/api/sessions/$sessionId", p.trainer).body["startsAt"].asText()).toInstant()
+
+        // Henüz başlamamış derste ne hoca ne öğrenci set girebilir; antrenman kartı bunu logLock ile bildirir.
+        assertEquals("not_started", t.put(path, p.trainer, set).body["error"]["code"].asText())
+        assertEquals(409, t.put(path, p.student, set).status)
+        assertEquals("not_started", t.get("/api/sessions/$sessionId/workout", p.student).body["workout"]["logLock"].asText())
+        assertEquals(false, t.get("/api/sessions/$sessionId/workout", p.student).body["workout"]["canLog"].asBoolean())
+
+        // 20 dakika kala hâlâ kapalı, 10 dakika kala açılır.
+        t.clock.now = startsAt.minus(Duration.ofMinutes(20))
+        assertEquals(409, t.put(path, p.student, set).status)
+        t.clock.now = startsAt.minus(Duration.ofMinutes(10))
+        assertEquals(200, t.put(path, p.student, set).status)
+        assertTrue(t.get("/api/sessions/$sessionId/workout", p.student).body["workout"]["logLock"].isNull)
+        // Silme de aynı kurala bağlıdır.
+        assertEquals(200, t.delete(path, p.trainer).status)
+    }
+
+    @Test
+    fun `program degisince gelecek derslerin antrenmani programdan guncellenir`() {
+        val p = pair()
+        val program = pullDayProgram(p.trainer)
+        val programId = program["id"].asText()
+        val pull = program["days"][0]["id"].asText()
+        val push = program["days"][1]["id"].asText()
+        val sessions = (0L..3L).map { scheduledSession(p, weekOffset = it) }
+        fun attach(i: Int, dayId: String) = assertEquals(200, t.put("/api/sessions/${sessions[i]}/workout", p.trainer, mapOf("programDayId" to dayId)).status)
+        fun workout(i: Int) = t.get("/api/sessions/${sessions[i]}/workout", p.trainer).body["workout"]
+        attach(0, pull)
+        attach(1, push)
+        assertEquals(200, t.put("/api/sessions/${sessions[2]}/workout", p.trainer, mapOf("empty" to true)).status)
+
+        // Programdan eklenen ve henüz başlamamış antrenmanlar sayılır; programsız olan sayılmaz.
+        val upcoming = t.get("/api/programs/$programId/upcoming", p.trainer)
+        assertEquals(200, upcoming.status, upcoming.body.toString())
+        assertEquals(2, upcoming.body["workouts"].asInt())
+        assertEquals(1, upcoming.body["students"].asInt())
+        // Başkasının programı görünmez.
+        assertEquals(404, t.get("/api/programs/$programId/upcoming", p.student).status)
+        assertEquals(404, t.post("/api/programs/$programId/refresh-upcoming", p.student, emptyMap<String, String>()).status)
+
+        // Program değişir: Pull günü yalnızca Plank olur ve adı değişir; Push'ın içeriği aynı kalır.
+        val plank = mapOf("exerciseId" to exerciseId(p.trainer, "Plank"), "sets" to 4, "targetSeconds" to 45)
+        val edit = t.put(
+            "/api/programs/$programId", p.trainer,
+            mapOf("name" to "Hipertrofi 3 gün", "days" to listOf(
+                mapOf("id" to pull, "name" to "Çekiş", "exercises" to listOf(plank)),
+                mapOf("id" to push, "name" to "Push Day", "exercises" to emptyList<Any>()),
+            )),
+        )
+        assertEquals(200, edit.status, edit.body.toString())
+        // Düzenleme tek başına eski antrenmanı değiştirmez.
+        assertEquals("Pull Day", workout(0)["name"].asText())
+
+        val refreshed = t.post("/api/programs/$programId/refresh-upcoming", p.trainer, emptyMap<String, String>())
+        assertEquals(200, refreshed.status, refreshed.body.toString())
+        assertEquals(2, refreshed.body["updated"].asInt())
+        assertEquals("Çekiş", workout(0)["name"].asText())
+        assertEquals(listOf("Plank"), workout(0)["exercises"].map { it["exercise"]["name"].asText() })
+        assertEquals(4, workout(0)["exercises"][0]["sets"].asInt())
+        assertEquals(0, workout(1)["exercises"].size())
+        // Programsız antrenmana dokunulmaz.
+        assertEquals("Serbest antrenman", workout(2)["name"].asText())
+
+        // Ders başlayıp set girilince o antrenman artık güncellenmez.
+        begin(p, sessions[0])
+        val ex = workout(0)["exercises"][0]["id"].asText()
+        assertEquals(200, t.put("/api/sessions/${sessions[0]}/workout/exercises/$ex/sets/1", p.student, mapOf("seconds" to 40)).status)
+        t.put("/api/programs/$programId", p.trainer, mapOf("name" to "Hipertrofi 3 gün", "days" to listOf(
+            mapOf("id" to pull, "name" to "Çekiş 2", "exercises" to listOf(plank)), mapOf("id" to push, "name" to "Push Day", "exercises" to emptyList<Any>()))))
+        // Başlamış ders sayılmaz; yalnızca Push günündeki gelecek ders kaldı.
+        assertEquals(1, t.get("/api/programs/$programId/upcoming", p.trainer).body["workouts"].asInt())
+        assertEquals(1, t.post("/api/programs/$programId/refresh-upcoming", p.trainer, emptyMap<String, String>()).body["updated"].asInt())
+        assertEquals("Çekiş", workout(0)["name"].asText())
+    }
+
+    @Test
+    fun `ayar aciksa siradaki antrenman dersten 24 saat once otomatik eklenir, hoca degistirebilir`() {
+        val p = pair()
+        val program = pullDayProgram(p.trainer)
+        val pull = program["days"][0]["id"].asText()
+        val push = program["days"][1]["id"].asText()
+        t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to program["id"].asText()))
+        val sessions = (0L..3L).map { scheduledSession(p, weekOffset = it) }
+        fun startOf(i: Int) = java.time.OffsetDateTime.parse(t.get("/api/sessions/${sessions[i]}", p.trainer).body["startsAt"].asText()).toInstant()
+        fun workout(i: Int) = t.get("/api/sessions/${sessions[i]}/workout", p.trainer).body["workout"]
+        fun rel(email: String) = t.get("/api/relationships", email).body.first { it["id"].asText() == p.relId }
+
+        // Varsayılan kapalı: 20 saat kala bile antrenman eklenmez.
+        assertEquals(false, rel(p.trainer)["autoWorkout"].asBoolean())
+        t.clock.now = startOf(0).minus(Duration.ofHours(20))
+        assertEquals(0, t.workouts.attachUpcoming())
+        assertTrue(workout(0).isNull)
+
+        // Ayarı sadece hoca açar.
+        assertEquals(403, t.put("/api/relationships/${p.relId}/auto-workout", p.student, mapOf("enabled" to true)).status)
+        assertEquals(400, t.put("/api/relationships/${p.relId}/auto-workout", p.trainer, emptyMap<String, Any>()).status)
+        assertEquals(true, t.put("/api/relationships/${p.relId}/auto-workout", p.trainer, mapOf("enabled" to true)).body["autoWorkout"].asBoolean())
+        assertEquals(true, rel(p.student)["autoWorkout"].asBoolean())
+
+        // 24 saatten uzaktaki derse eklenmez; içine girince programın ilk günü eklenir, ikinci çalışma tekrar eklemez.
+        t.clock.now = startOf(0).minus(Duration.ofHours(30))
+        assertEquals(0, t.workouts.attachUpcoming())
+        t.clock.now = startOf(0).minus(Duration.ofHours(20))
+        assertEquals(1, t.workouts.attachUpcoming())
+        assertEquals(0, t.workouts.attachUpcoming())
+        assertEquals("Pull Day", workout(0)["name"].asText())
+        assertEquals(true, workout(0)["autoAssigned"].asBoolean())
+        assertEquals(listOf("Biceps Curl", "Plank"), workout(0)["exercises"].map { it["exercise"]["name"].asText() })
+        assertTrue(workout(1).isNull)
+
+        // Sonraki ders sıradaki günü alır.
+        t.clock.now = startOf(1).minus(Duration.ofHours(20))
+        assertEquals(1, t.workouts.attachUpcoming())
+        assertEquals("Push Day", workout(1)["name"].asText())
+
+        // İptal edilen ders sırayı ilerletmez: üçüncü ders iptal, dördüncü dersin antrenmanı Pull olur (Push'tan sonra).
+        assertEquals(200, t.post("/api/sessions/${sessions[2]}/cancel", p.trainer, mapOf("scope" to "this")).status)
+        t.clock.now = startOf(2).minus(Duration.ofHours(20))
+        assertEquals(0, t.workouts.attachUpcoming())
+        t.clock.now = startOf(3).minus(Duration.ofHours(20))
+        assertEquals(1, t.workouts.attachUpcoming())
+        assertEquals("Pull Day", workout(3)["name"].asText())
+
+        // Hoca değiştirince otomatik işareti kalkar ve yeniden eklenmez.
+        assertEquals(200, t.put("/api/sessions/${sessions[3]}/workout", p.trainer, mapOf("programDayId" to push)).status)
+        assertEquals(false, workout(3)["autoAssigned"].asBoolean())
+        assertEquals("Push Day", workout(3)["name"].asText())
+        assertEquals(0, t.workouts.attachUpcoming())
+
+        // Hoca kaldırırsa ve ayar açıksa bir sonraki çalışmada geri eklenir; ayar kapatılınca eklenmez.
+        assertEquals(200, t.delete("/api/sessions/${sessions[3]}/workout", p.trainer).status)
+        assertEquals(false, t.put("/api/relationships/${p.relId}/auto-workout", p.trainer, mapOf("enabled" to false)).body["autoWorkout"].asBoolean())
+        assertEquals(0, t.workouts.attachUpcoming())
+        assertTrue(workout(3).isNull)
+    }
+
+    @Test
     fun `onay bekleyen derse set girilemez`() {
         val p = pair()
         val dayId = pullDayProgram(p.trainer)["days"][0]["id"].asText()
@@ -388,6 +549,7 @@ class WorkoutApiTest {
 
         val w1 = t.put("/api/sessions/$first/workout", p.trainer, mapOf("programDayId" to dayId)).body["workout"]
         val curl1 = w1["exercises"][0]["id"].asText()
+        begin(p, first)
         t.put("/api/sessions/$first/workout/exercises/$curl1/sets/1", p.student, mapOf("weightKg" to 10, "reps" to 10))
         t.put("/api/sessions/$first/workout/exercises/$curl1/sets/2", p.student, mapOf("weightKg" to 10, "reps" to 9))
 
@@ -407,6 +569,7 @@ class WorkoutApiTest {
         val ids = (0L..2L).map { scheduledSession(p, weekOffset = it) }
         // Her hafta curl ağırlığı artar: 10, 12.5, 15 kg × 10 tekrar, iki set.
         listOf(10.0, 12.5, 15.0).zip(ids).forEach { (kg, id) ->
+            begin(p, id)
             val ex = t.put("/api/sessions/$id/workout", p.trainer, mapOf("programDayId" to dayId)).body["workout"]["exercises"][0]["id"].asText()
             t.put("/api/sessions/$id/workout/exercises/$ex/sets/1", p.student, mapOf("weightKg" to kg, "reps" to 10))
             t.put("/api/sessions/$id/workout/exercises/$ex/sets/2", p.student, mapOf("weightKg" to kg, "reps" to 8))
@@ -586,6 +749,7 @@ class WorkoutApiTest {
         assertEquals(400, t.post("$base/exercises/$plankRow/move", p.trainer, mapOf("direction" to "left")).status)
 
         // Set girildikten sonra da eklenebilir; seti girilmiş egzersiz çıkarılamaz, girilmemiş çıkarılır.
+        begin(p, sessionId)
         assertEquals(200, t.put("$base/exercises/$curlRow/sets/1", p.student, mapOf("weightKg" to 15, "reps" to 8)).status)
         val afterLog = t.get(base, p.trainer).body["workout"]
         assertEquals(false, afterLog["canEditPlan"].asBoolean())

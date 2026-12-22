@@ -1,6 +1,7 @@
 package app.pt
 
 import app.pt.notifications.NotificationService
+import app.pt.programs.WorkoutService
 import app.pt.sessions.SessionService
 import org.slf4j.LoggerFactory
 import java.util.concurrent.Executors
@@ -11,7 +12,11 @@ import java.util.concurrent.TimeUnit
  * Zamanlanmış işler: tekrarlayan dersleri ileriye doğru üretmek ve geçmiş dersleri tamamlandı yapmak.
  * Tek sunucu için tasarlandı; birden fazla sunucuya çıkıldığında kilit mekanizması eklenmeli.
  */
-class Jobs(private val sessions: SessionService, private val notifications: NotificationService) : AutoCloseable {
+class Jobs(
+    private val sessions: SessionService,
+    private val notifications: NotificationService,
+    private val workouts: WorkoutService,
+) : AutoCloseable {
     private val log = LoggerFactory.getLogger(Jobs::class.java)
     private var executor: ScheduledExecutorService? = null
 
@@ -27,7 +32,11 @@ class Jobs(private val sessions: SessionService, private val notifications: Noti
         try {
             val completed = sessions.completePastSessions()
             val created = sessions.extendSeries()
-            if (completed > 0 || created > 0) log.info("Zamanlanmış iş: {} ders tamamlandı, {} ders üretildi", completed, created)
+            // Ayarı açık öğrencilerde dersten ~24 saat önce programın sıradaki antrenmanı eklenir; yeni üretilen dersler de bu turda görülür.
+            val attached = workouts.attachUpcoming()
+            if (completed > 0 || created > 0 || attached > 0) {
+                log.info("Zamanlanmış iş: {} ders tamamlandı, {} ders üretildi, {} antrenman eklendi", completed, created, attached)
+            }
         } catch (e: Exception) {
             log.error("Zamanlanmış iş hatası", e)
         }

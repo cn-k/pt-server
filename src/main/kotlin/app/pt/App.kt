@@ -36,6 +36,7 @@ import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.AssignProgramRequest
 import app.pt.relationships.CalendarSharingRequest
+import app.pt.relationships.AutoWorkoutRequest
 import app.pt.relationships.MeasurementEvaluationRequest
 import app.pt.relationships.ProgramSharingRequest
 import app.pt.relationships.SetPermissionRequest
@@ -272,6 +273,9 @@ class ApiServer(
         app.put("/api/relationships/{id}/measurement-evaluation") { ctx ->
             ctx.json(relationships.setMeasurementEvaluation(ctx.user(), ctx.uuidParam("id"), ctx.body<MeasurementEvaluationRequest>()))
         }
+        app.put("/api/relationships/{id}/auto-workout") { ctx ->
+            ctx.json(relationships.setAutoWorkout(ctx.user(), ctx.uuidParam("id"), ctx.body<AutoWorkoutRequest>()))
+        }
         app.get("/api/relationships/{id}/busy") { ctx ->
             ctx.json(
                 sessions.trainerBusy(
@@ -358,6 +362,8 @@ class ApiServer(
         app.put("/api/programs/{id}") { ctx ->
             ctx.json(programs.update(ctx.user(), ctx.uuidParam("id"), ctx.body<ProgramInput>()))
         }
+        app.get("/api/programs/{id}/upcoming") { ctx -> ctx.json(workouts.upcomingFromProgram(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/programs/{id}/refresh-upcoming") { ctx -> ctx.json(workouts.refreshFromProgram(ctx.user(), ctx.uuidParam("id"))) }
         app.delete("/api/programs/{id}") { ctx ->
             programs.archive(ctx.user(), ctx.uuidParam("id"))
             ctx.status(204)

@@ -70,6 +70,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
     val clock = MutableClock()
     val database: Database
     val sessions: SessionService
+    val workouts: WorkoutService
     val push = FakePushSender()
     val notifications: NotificationService
     private val app: Javalin
@@ -87,9 +88,10 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
         val invites = InviteService(database.dsl, relationships, "fitle://invite")
         sessions = SessionService(database.dsl, relationships, credits, clock)
         notifications = NotificationService(database.dsl, push, clock)
+        workouts = WorkoutService(database.dsl, clock)
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
-            ProgramService(database.dsl), WorkoutService(database.dsl, clock), credits,
+            ProgramService(database.dsl), workouts, credits,
             MeasurementService(database.dsl, relationships, clock),
             ParqService(database.dsl, relationships, clock),
             ProgressService(database.dsl, relationships, clock),

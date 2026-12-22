@@ -2,6 +2,7 @@ package app.pt.programs
 
 import app.pt.notifications.NotificationService
 import java.time.Clock
+import java.time.Duration
 import app.pt.api.badRequest
 import app.pt.api.conflict
 import app.pt.api.forbidden
@@ -98,14 +99,21 @@ data class WorkoutView(
     val canEditExercises: Boolean,
     val canLog: Boolean,
     val exercises: List<WorkoutExerciseView>,
-    /** canLog false ise neden: "status" (ders onaysız/iptal), "denied" (hoca kapattı), "expired" (süre doldu). */
+    /** canLog false ise neden: "status" (ders onaysız/iptal), "not_started" (ders başlamadı), "denied" (hoca kapattı), "expired" (süre doldu). */
     val logLock: String? = null,
     /** Sadece hocaya: öğrencinin değiştirdiği, henüz görülmemiş setler var. */
     val studentChanged: Boolean = false,
+    /** Antrenman programdan otomatik eklendi (ilişkideki "otomatik antrenman" ayarı); hoca değiştirince false olur. */
+    val autoAssigned: Boolean = false,
 )
 
 /** Öğrenciye atanmış programda sıradaki gün; sadece hocaya ve antrenmanı henüz eklenmemiş derste döner. */
 data class SuggestedDay(val programDayId: UUID, val name: String, val programName: String)
+
+/** Bir programdan eklenmiş, henüz başlamamış derslerin antrenmanları: kaç antrenman, kaç öğrenci. */
+data class UpcomingFromProgram(val workouts: Int, val students: Int)
+
+data class RefreshResult(val updated: Int)
 
 /** Antrenman yoksa workout null döner; hocaya, atanmış programdan sıradaki gün önerisi de gelebilir. */
 data class WorkoutEnvelope(val workout: WorkoutView?, val suggestion: SuggestedDay? = null)
@@ -122,6 +130,105 @@ class WorkoutService(
         return WorkoutEnvelope(workout, if (workout == null) suggestion(access) else null)
     }
 
+    /** Hocanın bu programdan eklenmiş, başlamamış (gelecek) derslerdeki antrenmanları; set girilmiş olan yoktur ama yine de elenir. */
+    private fun upcomingWorkouts(tx: DSLContext, me: User, programId: UUID): List<Triple<UUID, UUID, UUID>> {
+        val hasSets = DSL.exists(
+            DSL.selectOne().from(SESSION_WORKOUT_EXERCISES).join(LOGGED_SETS).on(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(SESSION_WORKOUT_EXERCISES.ID))
+                .where(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(SESSION_WORKOUTS.ID)),
+        )
+        return tx.select(SESSION_WORKOUTS.ID, SESSION_WORKOUTS.PROGRAM_DAY_ID, SESSION_WORKOUTS.STUDENT_ID)
+            .from(SESSION_WORKOUTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_WORKOUTS.SESSION_ID))
+            .join(PROGRAM_DAYS).on(PROGRAM_DAYS.ID.eq(SESSION_WORKOUTS.PROGRAM_DAY_ID))
+            .where(PROGRAM_DAYS.PROGRAM_ID.eq(programId))
+            .and(SESSIONS.TRAINER_ID.eq(me.id))
+            .and(SESSIONS.STATUS.`in`(SessionStatus.REQUESTED, SessionStatus.SCHEDULED))
+            .and(SESSIONS.STARTS_AT.gt(OffsetDateTime.ofInstant(clock.instant(), zone)))
+            .and(DSL.not(hasSets))
+            .fetch()
+            .map { Triple(it.get(SESSION_WORKOUTS.ID), it.get(SESSION_WORKOUTS.PROGRAM_DAY_ID)!!, it.get(SESSION_WORKOUTS.STUDENT_ID)) }
+    }
+
+    /**
+     * Ayarı ("otomatik antrenman") açık, aktif ilişkilerde 24 saat içinde başlayacak, onaylı ve antrenmanı olmayan derslere
+     * atanmış programın sıradaki gününü ekler. Dersler başlangıç sırasıyla işlenir, böylece art arda dersler art arda günleri alır;
+     * iptal edilen ders hiç eklenmediği için sırayı ilerletmez. Yinelenen çalışma zararsızdır. Eklenen antrenman sayısını döner.
+     */
+    fun attachUpcoming(): Int {
+        val now = OffsetDateTime.ofInstant(clock.instant(), zone)
+        val hasWorkout = DSL.exists(
+            DSL.selectOne().from(SESSION_WORKOUTS)
+                .where(SESSION_WORKOUTS.SESSION_ID.eq(SESSIONS.ID)).and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID)),
+        )
+        val candidates = dsl.select(SESSIONS.ID, SESSION_PARTICIPANTS.STUDENT_ID)
+            .from(SESSIONS)
+            .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+            .where(SESSIONS.STATUS.eq(SessionStatus.SCHEDULED))
+            .and(SESSIONS.STARTS_AT.gt(now)).and(SESSIONS.STARTS_AT.le(now.plusHours(AUTO_ATTACH_HOURS)))
+            .and(SESSION_PARTICIPANTS.STATUS.eq("confirmed"))
+            .and(RELATIONSHIPS.AUTO_WORKOUT.isTrue).and(RELATIONSHIPS.STATUS.eq(RelationshipStatus.ACTIVE))
+            .and(RELATIONSHIPS.ASSIGNED_PROGRAM_ID.isNotNull)
+            .and(DSL.not(hasWorkout))
+            .orderBy(SESSIONS.STARTS_AT, SESSIONS.ID)
+            .fetch()
+        var attached = 0
+        for (row in candidates) {
+            val session = dsl.selectFrom(SESSIONS).where(SESSIONS.ID.eq(row.get(SESSIONS.ID))).fetchOne() ?: continue
+            val studentId = row.get(SESSION_PARTICIPANTS.STUDENT_ID)
+            val day = suggestFor(session, studentId) ?: continue
+            attached += dsl.transactionResult { cfg ->
+                val tx = cfg.dsl()
+                val workoutId = UUID.randomUUID()
+                val inserted = tx.insertInto(SESSION_WORKOUTS)
+                    .set(SESSION_WORKOUTS.ID, workoutId)
+                    .set(SESSION_WORKOUTS.SESSION_ID, session.id)
+                    .set(SESSION_WORKOUTS.STUDENT_ID, studentId)
+                    .set(SESSION_WORKOUTS.PROGRAM_DAY_ID, day.programDayId)
+                    .set(SESSION_WORKOUTS.NAME, day.name)
+                    .set(SESSION_WORKOUTS.CREATED_BY, session.trainerId)
+                    .set(SESSION_WORKOUTS.AUTO_ASSIGNED, true)
+                    .onConflictDoNothing()
+                    .execute()
+                if (inserted > 0) copyExercises(tx, day.programDayId, workoutId)
+                inserted
+            }
+        }
+        return attached
+    }
+
+    private fun requireOwnProgram(me: User, programId: UUID) {
+        if (!dsl.fetchExists(DSL.selectOne().from(PROGRAMS).where(PROGRAMS.ID.eq(programId)).and(PROGRAMS.TRAINER_ID.eq(me.id)))) {
+            throw notFound("Program bulunamadı")
+        }
+    }
+
+    fun upcomingFromProgram(me: User, programId: UUID): UpcomingFromProgram {
+        requireOwnProgram(me, programId)
+        val rows = upcomingWorkouts(dsl, me, programId)
+        return UpcomingFromProgram(rows.size, rows.map { it.third }.distinct().size)
+    }
+
+    /**
+     * Programın şu anki günlerini, bu programdan eklenmiş ve başlamamış derslerin antrenmanlarına uygular: ad ve egzersizler
+     * yenilenir (derse özel değişiklikler de). Başlamış ya da seti girilmiş, programsız ve silinmiş günden gelen antrenmanlara dokunulmaz.
+     */
+    fun refreshFromProgram(me: User, programId: UUID): RefreshResult {
+        requireOwnProgram(me, programId)
+        return dsl.transactionResult { cfg ->
+            val tx = cfg.dsl()
+            val dayNames = tx.select(PROGRAM_DAYS.ID, PROGRAM_DAYS.NAME).from(PROGRAM_DAYS)
+                .where(PROGRAM_DAYS.PROGRAM_ID.eq(programId)).fetch().associate { it.get(PROGRAM_DAYS.ID) to it.get(PROGRAM_DAYS.NAME) }
+            val rows = upcomingWorkouts(tx, me, programId)
+            for ((workoutId, dayId, _) in rows) {
+                tx.deleteFrom(SESSION_WORKOUT_EXERCISES).where(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(workoutId)).execute()
+                tx.update(SESSION_WORKOUTS).set(SESSION_WORKOUTS.NAME, dayNames.getValue(dayId)).where(SESSION_WORKOUTS.ID.eq(workoutId)).execute()
+                copyExercises(tx, dayId, workoutId)
+            }
+            RefreshResult(rows.size)
+        }
+    }
+
     /**
      * Atanmış programın günleri eklenme sırasıyla döner: öğrencinin bu dersten önceki son antrenmanının gününden sonraki gün,
      * hiç yoksa ilk gün. "Önceki antrenman" olarak yalnızca gerçekten yapılanlar (set girilmiş tamamlanmış dersler) ve
@@ -129,11 +236,16 @@ class WorkoutService(
      */
     private fun suggestion(access: Access): SuggestedDay? {
         if (!access.isTrainer || access.session.status !in ATTACHABLE) return null
+        return suggestFor(access.session, access.studentId)
+    }
+
+    /** [studentId]'nin bu dersten önceki son antrenmanına göre atanmış programın sıradaki günü; program yoksa null. */
+    private fun suggestFor(session: SessionsRecord, studentId: UUID): SuggestedDay? {
         val rel = dsl.select(SESSION_PARTICIPANTS.RELATIONSHIP_ID, RELATIONSHIPS.ASSIGNED_PROGRAM_ID)
             .from(SESSION_PARTICIPANTS)
             .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
-            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(access.session.id))
-            .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(access.studentId))
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(session.id))
+            .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId))
             .fetchOne() ?: return null
         val relationshipId = rel.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID) ?: return null
         val programId = rel.get(RELATIONSHIPS.ASSIGNED_PROGRAM_ID) ?: return null
@@ -152,10 +264,10 @@ class WorkoutService(
             .join(SESSION_PARTICIPANTS).on(
                 SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(SESSION_WORKOUTS.STUDENT_ID)),
             )
-            .where(SESSION_WORKOUTS.STUDENT_ID.eq(access.studentId))
+            .where(SESSION_WORKOUTS.STUDENT_ID.eq(studentId))
             .and(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
             .and(SESSION_WORKOUTS.PROGRAM_DAY_ID.`in`(days.map { it.get(PROGRAM_DAYS.ID) }))
-            .and(SESSIONS.STARTS_AT.lt(access.session.startsAt))
+            .and(SESSIONS.STARTS_AT.lt(session.startsAt))
             .and(
                 SESSIONS.STATUS.eq(SessionStatus.SCHEDULED)
                     .or(SESSIONS.STATUS.eq(SessionStatus.COMPLETED).and(hasSets)),
@@ -436,6 +548,8 @@ class WorkoutService(
 
     private fun logLock(access: Access): String? = when {
         access.session.status !in LOGGABLE || (!access.isTrainer && access.participantStatus in setOf("cancelled", "invited")) -> "status"
+        // Olmamış ders için set girilemez; hazırlık için başlangıçtan biraz önce açılır.
+        clock.instant().isBefore(access.session.startsAt.toInstant().minus(Duration.ofMinutes(EARLY_LOG_MINUTES))) -> "not_started"
         access.isTrainer -> null
         access.setPermission == SetPermission.DENY -> "denied"
         studentDeadlinePassed(access.session) -> "expired"
@@ -580,6 +694,7 @@ class WorkoutService(
     private fun requireLoggable(access: Access, me: User) {
         when (logLock(access)) {
             "status" -> throw conflict("not_loggable", "Set sadece planlanmış veya tamamlanmış derslere girilebilir")
+            "not_started" -> throw conflict("not_started", "Set, ders başlayınca girilebilir")
             "denied" -> throw forbidden("Bu öğrencide set girişini sadece hoca yapabilir")
             "expired" -> throw conflict("log_expired", "Süre doldu: setleri artık sadece hocan değiştirebilir")
         }
@@ -643,6 +758,7 @@ class WorkoutService(
             canLog = logLock(access) == null,
             logLock = logLock(access),
             studentChanged = access.isTrainer && workout.studentChangedAt != null,
+            autoAssigned = workout.autoAssigned,
             exercises = rows.map { r ->
                 val e = r.into(SESSION_WORKOUT_EXERCISES)
                 WorkoutExerciseView(
@@ -697,6 +813,11 @@ class WorkoutService(
     companion object {
         private val ATTACHABLE = setOf(SessionStatus.REQUESTED, SessionStatus.SCHEDULED, SessionStatus.COMPLETED)
         private val LOGGABLE = setOf(SessionStatus.SCHEDULED, SessionStatus.COMPLETED)
+        /** Set girişi, ders başlamadan bu kadar dakika önce açılır. */
+        private const val EARLY_LOG_MINUTES = 15L
+
+        /** Otomatik antrenman, dersin başlamasına bu kadar saat kala eklenir. */
+        private const val AUTO_ATTACH_HOURS = 24L
         private const val MAX_EXERCISES = 40
     }
 }
