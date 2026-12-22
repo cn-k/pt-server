@@ -104,8 +104,11 @@ data class WorkoutView(
     val studentChanged: Boolean = false,
 )
 
-/** Antrenman yoksa workout null döner. */
-data class WorkoutEnvelope(val workout: WorkoutView?)
+/** Öğrenciye atanmış programda sıradaki gün; sadece hocaya ve antrenmanı henüz eklenmemiş derste döner. */
+data class SuggestedDay(val programDayId: UUID, val name: String, val programName: String)
+
+/** Antrenman yoksa workout null döner; hocaya, atanmış programdan sıradaki gün önerisi de gelebilir. */
+data class WorkoutEnvelope(val workout: WorkoutView?, val suggestion: SuggestedDay? = null)
 
 class WorkoutService(
     private val dsl: DSLContext,
@@ -115,7 +118,54 @@ class WorkoutService(
 
     fun get(me: User, sessionId: UUID, studentId: UUID? = null): WorkoutEnvelope {
         val access = access(me, sessionId, studentId)
-        return WorkoutEnvelope(load(access))
+        val workout = load(access)
+        return WorkoutEnvelope(workout, if (workout == null) suggestion(access) else null)
+    }
+
+    /**
+     * Atanmış programın günleri eklenme sırasıyla döner: öğrencinin bu dersten önceki son antrenmanının gününden sonraki gün,
+     * hiç yoksa ilk gün. "Önceki antrenman" olarak yalnızca gerçekten yapılanlar (set girilmiş tamamlanmış dersler) ve
+     * planlanmış (onaylı, henüz yapılmamış) derslere eklenenler sayılır; iptal edilen ders sırayı ilerletmez.
+     */
+    private fun suggestion(access: Access): SuggestedDay? {
+        if (!access.isTrainer || access.session.status !in ATTACHABLE) return null
+        val rel = dsl.select(SESSION_PARTICIPANTS.RELATIONSHIP_ID, RELATIONSHIPS.ASSIGNED_PROGRAM_ID)
+            .from(SESSION_PARTICIPANTS)
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+            .where(SESSION_PARTICIPANTS.SESSION_ID.eq(access.session.id))
+            .and(SESSION_PARTICIPANTS.STUDENT_ID.eq(access.studentId))
+            .fetchOne() ?: return null
+        val relationshipId = rel.get(SESSION_PARTICIPANTS.RELATIONSHIP_ID) ?: return null
+        val programId = rel.get(RELATIONSHIPS.ASSIGNED_PROGRAM_ID) ?: return null
+        val program = dsl.selectFrom(PROGRAMS).where(PROGRAMS.ID.eq(programId)).and(PROGRAMS.ARCHIVED.isFalse).fetchOne() ?: return null
+        val days = dsl.select(PROGRAM_DAYS.ID, PROGRAM_DAYS.NAME)
+            .from(PROGRAM_DAYS).where(PROGRAM_DAYS.PROGRAM_ID.eq(programId)).orderBy(PROGRAM_DAYS.POSITION).fetch()
+        if (days.isEmpty()) return null
+
+        val hasSets = DSL.exists(
+            DSL.selectOne().from(SESSION_WORKOUT_EXERCISES).join(LOGGED_SETS).on(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(SESSION_WORKOUT_EXERCISES.ID))
+                .where(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID.eq(SESSION_WORKOUTS.ID)),
+        )
+        val lastDayId = dsl.select(SESSION_WORKOUTS.PROGRAM_DAY_ID)
+            .from(SESSION_WORKOUTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_WORKOUTS.SESSION_ID))
+            .join(SESSION_PARTICIPANTS).on(
+                SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID).and(SESSION_PARTICIPANTS.STUDENT_ID.eq(SESSION_WORKOUTS.STUDENT_ID)),
+            )
+            .where(SESSION_WORKOUTS.STUDENT_ID.eq(access.studentId))
+            .and(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(relationshipId))
+            .and(SESSION_WORKOUTS.PROGRAM_DAY_ID.`in`(days.map { it.get(PROGRAM_DAYS.ID) }))
+            .and(SESSIONS.STARTS_AT.lt(access.session.startsAt))
+            .and(
+                SESSIONS.STATUS.eq(SessionStatus.SCHEDULED)
+                    .or(SESSIONS.STATUS.eq(SessionStatus.COMPLETED).and(hasSets)),
+            )
+            .orderBy(SESSIONS.STARTS_AT.desc())
+            .limit(1)
+            .fetchOne(SESSION_WORKOUTS.PROGRAM_DAY_ID)
+        val last = days.indexOfFirst { it.get(PROGRAM_DAYS.ID) == lastDayId }
+        val next = days[if (last < 0) 0 else (last + 1) % days.size]
+        return SuggestedDay(next.get(PROGRAM_DAYS.ID), next.get(PROGRAM_DAYS.NAME), program.name)
     }
 
     /** Hoca bir program gününü derse bağlar. Gün kopyalanır; daha önce bağlı antrenman varsa (set girilmemişse) değiştirilir. */

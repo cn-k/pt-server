@@ -63,7 +63,8 @@ data class ProgramExerciseInput(
     val notes: String? = null,
 )
 
-data class ProgramDayInput(val name: String?, val exercises: List<ProgramExerciseInput>? = null)
+/** `id`: düzenlenen programda mevcut günün kimliği; gönderilirse gün yerinde güncellenir (derslere bağlı antrenman geçmişi sürer). */
+data class ProgramDayInput(val name: String?, val exercises: List<ProgramExerciseInput>? = null, val id: UUID? = null)
 
 data class ProgramInput(val name: String?, val notes: String? = null, val days: List<ProgramDayInput>? = null)
 
@@ -293,7 +294,11 @@ class ProgramService(private val dsl: DSLContext) {
         return get(me, id)
     }
 
-    /** Programı baştan yazar. Derslere bağlanmış antrenmanlar kopya olduğu için etkilenmez. */
+    /**
+     * Programı baştan yazar. Derslere bağlanmış antrenmanlar kopya olduğu için etkilenmez. Günlerin kimliği korunur
+     * (`session_workouts.program_day_id` ve "sıradaki antrenman" buna bağlı): istemci `id` gönderirse o gün güncellenir, hiçbir gün
+     * `id` göndermezse (eski istemci) günler sıraya göre eşleşir; eşleşmeyen yeni gün olur, kalmayan gün silinir.
+     */
     fun update(me: User, id: UUID, body: ProgramInput): ProgramView {
         get(me, id)
         val validated = validate(me, body)
@@ -305,8 +310,18 @@ class ProgramService(private val dsl: DSLContext) {
                 .set(PROGRAMS.UPDATED_AT, OffsetDateTime.now())
                 .where(PROGRAMS.ID.eq(id))
                 .execute()
-            tx.deleteFrom(PROGRAM_DAYS).where(PROGRAM_DAYS.PROGRAM_ID.eq(id)).execute()
-            insertDays(tx, id, validated.days)
+            val existing = tx.select(PROGRAM_DAYS.ID).from(PROGRAM_DAYS)
+                .where(PROGRAM_DAYS.PROGRAM_ID.eq(id)).orderBy(PROGRAM_DAYS.POSITION).fetch(PROGRAM_DAYS.ID)
+            val byPosition = validated.days.none { it.id != null }
+            val reuse = mutableSetOf<UUID>()
+            val ids = validated.days.mapIndexed { i, day ->
+                val candidate = if (byPosition) existing.getOrNull(i) else day.id?.takeIf { it in existing }
+                // Aynı kimlik iki güne verilmişse ikincisi yeni gün olur.
+                candidate?.takeIf { reuse.add(it) }
+            }
+            val removed = existing.filterNot { it in reuse }
+            if (removed.isNotEmpty()) tx.deleteFrom(PROGRAM_DAYS).where(PROGRAM_DAYS.ID.`in`(removed)).execute()
+            insertDays(tx, id, validated.days, ids)
         }
         return get(me, id)
     }
@@ -325,7 +340,7 @@ class ProgramService(private val dsl: DSLContext) {
     }
 
     private data class ValidProgram(val name: String, val notes: String?, val days: List<ValidDay>)
-    private data class ValidDay(val name: String, val exercises: List<ProgramExerciseInput>)
+    private data class ValidDay(val name: String, val exercises: List<ProgramExerciseInput>, val id: UUID? = null)
 
     private fun validate(me: User, body: ProgramInput): ValidProgram {
         val name = body.name?.trim()?.takeIf { it.isNotEmpty() && it.length <= 200 }
@@ -354,20 +369,31 @@ class ProgramService(private val dsl: DSLContext) {
                     validateTargets(e.sets, e.targetReps, e.targetWeightKg, e.targetSeconds)
                     if ((e.notes?.length ?: 0) > 500) throw badRequest("invalid_notes", "Egzersiz notu en fazla 500 karakter olabilir")
                 }
-                ValidDay(dayName, exercises)
+                ValidDay(dayName, exercises, d.id)
             },
         )
     }
 
-    private fun insertDays(tx: DSLContext, programId: UUID, days: List<ValidDay>) {
+    /** `reuse[i]` doluysa i. gün o kimlikle yerinde güncellenir (egzersizleri baştan yazılır), değilse yeni gün eklenir. */
+    private fun insertDays(tx: DSLContext, programId: UUID, days: List<ValidDay>, reuse: List<UUID?> = emptyList()) {
         days.forEachIndexed { dayIndex, day ->
-            val dayId = UUID.randomUUID()
-            tx.insertInto(PROGRAM_DAYS)
-                .set(PROGRAM_DAYS.ID, dayId)
-                .set(PROGRAM_DAYS.PROGRAM_ID, programId)
-                .set(PROGRAM_DAYS.NAME, day.name)
-                .set(PROGRAM_DAYS.POSITION, dayIndex + 1)
-                .execute()
+            val existingId = reuse.getOrNull(dayIndex)
+            val dayId = existingId ?: UUID.randomUUID()
+            if (existingId != null) {
+                tx.update(PROGRAM_DAYS)
+                    .set(PROGRAM_DAYS.NAME, day.name)
+                    .set(PROGRAM_DAYS.POSITION, dayIndex + 1)
+                    .where(PROGRAM_DAYS.ID.eq(existingId))
+                    .execute()
+                tx.deleteFrom(PROGRAM_DAY_EXERCISES).where(PROGRAM_DAY_EXERCISES.PROGRAM_DAY_ID.eq(existingId)).execute()
+            } else {
+                tx.insertInto(PROGRAM_DAYS)
+                    .set(PROGRAM_DAYS.ID, dayId)
+                    .set(PROGRAM_DAYS.PROGRAM_ID, programId)
+                    .set(PROGRAM_DAYS.NAME, day.name)
+                    .set(PROGRAM_DAYS.POSITION, dayIndex + 1)
+                    .execute()
+            }
             day.exercises.forEachIndexed { i, e ->
                 tx.insertInto(PROGRAM_DAY_EXERCISES)
                     .set(PROGRAM_DAY_EXERCISES.ID, UUID.randomUUID())

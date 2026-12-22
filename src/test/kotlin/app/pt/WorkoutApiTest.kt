@@ -246,6 +246,119 @@ class WorkoutApiTest {
     }
 
     @Test
+    fun `siradaki antrenman onerilir, gunler sirayla doner, yapilmayan ders sirayi ilerletmez`() {
+        val p = pair()
+        val program = pullDayProgram(p.trainer)
+        val pull = program["days"][0]["id"].asText()
+        val push = program["days"][1]["id"].asText()
+        val sessions = (0L..3L).map { scheduledSession(p, weekOffset = it) }
+        fun suggestion(sessionId: String, who: String = p.trainer) = t.get("/api/sessions/$sessionId/workout", who).body["suggestion"]
+        fun attach(sessionId: String, dayId: String) =
+            assertEquals(200, t.put("/api/sessions/$sessionId/workout", p.trainer, mapOf("programDayId" to dayId)).status)
+
+        // Atanmış program yokken öneri yok.
+        assertTrue(suggestion(sessions[0]).isNull)
+
+        t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to program["id"].asText()))
+        // İlk ders programın ilk günüyle başlar; öneri sadece hocaya görünür.
+        assertEquals(pull, suggestion(sessions[0])["programDayId"].asText())
+        assertEquals("Pull Day", suggestion(sessions[0])["name"].asText())
+        assertEquals("Hipertrofi 3 gün", suggestion(sessions[0])["programName"].asText())
+        assertTrue(suggestion(sessions[0], p.student).isNull)
+
+        // Antrenman eklenmiş derste öneri olmaz; sonraki ders sıradaki günü alır.
+        attach(sessions[0], pull)
+        assertTrue(suggestion(sessions[0]).isNull)
+        assertEquals(push, suggestion(sessions[1])["programDayId"].asText())
+        // Araya antrenman eklenmeyen ders girse de sıra aynı kalır.
+        assertEquals(push, suggestion(sessions[2])["programDayId"].asText())
+
+        // Son günden sonra başa döner.
+        attach(sessions[1], push)
+        assertEquals(pull, suggestion(sessions[2])["programDayId"].asText())
+
+        // Yapılmayan (iptal edilen) dersin antrenmanı sırayı ilerletmez: aynı gün sonraki derse kalır.
+        assertEquals(200, t.post("/api/sessions/${sessions[1]}/cancel", p.trainer, mapOf("scope" to "this")).status)
+        assertEquals(push, suggestion(sessions[2])["programDayId"].asText())
+
+        // Kendinden sonraki derslerin antrenmanı öneriyi etkilemez.
+        attach(sessions[3], pull)
+        assertEquals(push, suggestion(sessions[2])["programDayId"].asText())
+    }
+
+    @Test
+    fun `siradaki antrenmanda tamamlanan derste sadece seti girilmis antrenman sayilir`() {
+        val p = pair()
+        val program = pullDayProgram(p.trainer)
+        val pull = program["days"][0]["id"].asText()
+        val push = program["days"][1]["id"].asText()
+        t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to program["id"].asText()))
+        val sessions = (0L..2L).map { scheduledSession(p, weekOffset = it) }
+
+        // İlk derste Pull'un seti girilir; ikinci derste Push eklenir ama set girilmez.
+        val w = t.put("/api/sessions/${sessions[0]}/workout", p.trainer, mapOf("programDayId" to pull)).body["workout"]
+        val curl = w["exercises"][0]["id"].asText()
+        assertEquals(200, t.put("/api/sessions/${sessions[0]}/workout/exercises/$curl/sets/1", p.student, mapOf("weightKg" to 10, "reps" to 10)).status)
+        assertEquals(200, t.put("/api/sessions/${sessions[1]}/workout", p.trainer, mapOf("programDayId" to push)).status)
+
+        val before = t.clock.now
+        try {
+            t.clock.now = Instant.now().plus(Duration.ofDays(40))
+            t.sessions.completePastSessions()
+            // Üçüncü ders: ikinci dersin antrenmanı yapılmadığı (set yok) için sıra hâlâ Pull'dan sonrası, yani Push.
+            assertEquals(push, t.get("/api/sessions/${sessions[2]}/workout", p.trainer).body["suggestion"]["programDayId"].asText())
+        } finally {
+            t.clock.now = before
+        }
+    }
+
+    @Test
+    fun `program duzenlenince gunlerin kimligi korunur, siradaki antrenman bozulmaz, silinen gunun gecmisi kalir`() {
+        val p = pair()
+        val program = pullDayProgram(p.trainer)
+        val programId = program["id"].asText()
+        val pull = program["days"][0]["id"].asText()
+        val push = program["days"][1]["id"].asText()
+        t.put("/api/relationships/${p.relId}/program", p.trainer, mapOf("programId" to programId))
+        val first = scheduledSession(p, weekOffset = 0)
+        val second = scheduledSession(p, weekOffset = 1)
+        assertEquals(200, t.put("/api/sessions/$first/workout", p.trainer, mapOf("programDayId" to pull)).status)
+        fun suggestion() = t.get("/api/sessions/$second/workout", p.trainer).body["suggestion"]
+        val curl = mapOf("exerciseId" to exerciseId(p.trainer, "Biceps Curl"), "sets" to 3, "targetReps" to 10)
+
+        // Kimlik gönderen istemci: günler yerinde güncellenir, adlar değişir.
+        val renamed = t.put(
+            "/api/programs/$programId", p.trainer,
+            mapOf(
+                "name" to "Hipertrofi 3 gün",
+                "days" to listOf(
+                    mapOf("id" to pull, "name" to "Çekiş", "exercises" to listOf(curl)),
+                    mapOf("id" to push, "name" to "İtiş", "exercises" to emptyList<Any>()),
+                ),
+            ),
+        )
+        assertEquals(200, renamed.status, renamed.body.toString())
+        assertEquals(listOf(pull, push), renamed.body["days"].map { it["id"].asText() })
+        assertEquals(push, suggestion()["programDayId"].asText())
+        assertEquals("İtiş", suggestion()["name"].asText())
+
+        // Kimlik göndermeyen (eski) istemci: günler sıraya göre eşleşir.
+        val legacy = t.put(
+            "/api/programs/$programId", p.trainer,
+            mapOf("name" to "Hipertrofi 3 gün", "days" to listOf(mapOf("name" to "A", "exercises" to listOf(curl)), mapOf("name" to "B", "exercises" to emptyList<Any>()))),
+        )
+        assertEquals(listOf(pull, push), legacy.body["days"].map { it["id"].asText() })
+        assertEquals(push, suggestion()["programDayId"].asText())
+
+        // Gün silinince önceki antrenman kopyası olduğu gibi kalır.
+        val shrunk = t.put("/api/programs/$programId", p.trainer, mapOf("name" to "Hipertrofi 3 gün", "days" to listOf(mapOf("id" to push, "name" to "Tek gün", "exercises" to listOf(curl)))))
+        assertEquals(listOf(push), shrunk.body["days"].map { it["id"].asText() })
+        val kept = t.get("/api/sessions/$first/workout", p.trainer).body["workout"]
+        assertEquals("Pull Day", kept["name"].asText())
+        assertEquals(listOf("Biceps Curl", "Plank"), kept["exercises"].map { it["exercise"]["name"].asText() })
+    }
+
+    @Test
     fun `onay bekleyen derse set girilemez`() {
         val p = pair()
         val dayId = pullDayProgram(p.trainer)["days"][0]["id"].asText()
