@@ -152,12 +152,15 @@ class AvailabilityService(
     private fun parse(s: AvailabilitySlot): Interval {
         val weekday = s.weekday?.takeIf { it in 1..7 } ?: throw badRequest("invalid_weekday", "Gün 1 (Pazartesi) ile 7 (Pazar) arasında olmalı")
         val start = time(s.start)
-        val end = time(s.end)
+        // 24:00 yalnızca bitiş olabilir: günün sonu, LocalTime sınırı yüzünden 23:59 olarak saklanır.
+        val end = if (s.end == "24:00") END_OF_DAY else time(s.end)
         if (!end.isAfter(start)) throw badRequest("invalid_range", "Bitiş saati başlangıçtan sonra olmalı")
         return Interval(weekday, start, end)
     }
 
     private fun time(text: String?): LocalTime {
+        // Java "24:00"ı 00:00 diye çözer; başlangıç olarak kabul edilmez.
+        if (text == "24:00") throw badRequest("invalid_time", "24:00 yalnızca bitiş saati olabilir")
         val t = try {
             LocalTime.parse(text ?: "", HH_MM)
         } catch (_: DateTimeParseException) {
@@ -168,12 +171,18 @@ class AvailabilityService(
     }
 
     data class Interval(val weekday: Int, val start: LocalTime, val end: LocalTime) {
-        fun toView() = AvailabilitySlot(weekday, start.format(HH_MM), end.format(HH_MM))
+        fun toView() = AvailabilitySlot(weekday, start.format(HH_MM), endText(end))
     }
 
     companion object {
         private const val MAX_SLOTS = 200
         private val HH_MM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+        /** "24:00" (günün sonu) bitişi; LocalTime 24:00'ı taşıyamadığı için 23:59 olarak saklanır. */
+        val END_OF_DAY: LocalTime = LocalTime.of(23, 59)
+
+        private fun endText(end: LocalTime) = if (end == END_OF_DAY) "24:00" else end.format(HH_MM)
+        private fun endMinutes(end: LocalTime) = if (end == END_OF_DAY) 24 * 60 else end.toSecondOfDay() / 60
         private val DAY_NAMES = listOf("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
 
         fun load(dsl: DSLContext, trainerId: UUID): List<Interval> =
@@ -213,15 +222,15 @@ class AvailabilityService(
             val startMin = localStart.hour * 60 + localStart.minute
             val endMin = startMin + durationMinutes
             val day = intervals.filter { it.weekday == weekday }
-            // Gece yarısını aşan ders hiçbir aralığa sığmaz (aralıklar en geç 23:30'da biter).
-            val fits = day.any { startMin >= it.start.toSecondOfDay() / 60 && endMin <= it.end.toSecondOfDay() / 60 }
+            // Gece yarısını aşan ders hiçbir aralığa sığmaz (aralıklar en geç 24:00'te biter).
+            val fits = day.any { startMin >= it.start.toSecondOfDay() / 60 && endMin <= endMinutes(it.end) }
             if (fits) return null
             val dayName = DAY_NAMES[weekday - 1]
             return if (day.isEmpty()) {
                 "Hocanız $dayName günleri çalışmıyor. Başka bir gün seçin."
             } else {
                 "Bu saat hocanızın çalışma saatleri dışında. $dayName: " +
-                    day.joinToString(", ") { "${it.start.format(HH_MM)}–${it.end.format(HH_MM)}" }
+                    day.joinToString(", ") { "${it.start.format(HH_MM)}–${endText(it.end)}" }
             }
         }
     }

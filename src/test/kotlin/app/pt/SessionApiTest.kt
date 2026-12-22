@@ -332,6 +332,30 @@ class SessionApiTest {
     }
 
     @Test
+    fun `calisma saatleri gunun tamamini kapsayabilir, gece yarisina kadar 24 00 ile biter`() {
+        val (trainer, student, relId) = pair()
+        // Gece yarısından sabaha: Pazartesi 00:00-02:00 ve 22:00-24:00.
+        val slots = listOf(
+            mapOf("weekday" to 1, "start" to "22:00", "end" to "24:00"),
+            mapOf("weekday" to 1, "start" to "00:00", "end" to "02:00"),
+        )
+        val saved = t.put("/api/me/availability", trainer, mapOf("slots" to slots))
+        assertEquals(200, saved.status, saved.body.toString())
+        assertEquals(listOf("00:00", "22:00"), saved.body["slots"].map { it["start"].asText() })
+        assertEquals(listOf("02:00", "24:00"), saved.body["slots"].map { it["end"].asText() })
+
+        // Aralığa sığan istekler kabul edilir; gece yarısını aşan ya da dışında kalan reddedilir.
+        assertEquals(201, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(23))).status)
+        assertEquals(201, t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(0, 30))).status)
+        assertEquals("outside_working_hours", t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(23, 30))).body["error"]["code"].asText())
+        assertEquals("outside_working_hours", t.post("/api/sessions", student, sessionBody(relId, nextMondayAt(5))).body["error"]["code"].asText())
+
+        // 24:00 yalnızca bitiş olabilir.
+        val badStart = listOf(mapOf("weekday" to 1, "start" to "24:00", "end" to "24:00"))
+        assertEquals(400, t.put("/api/me/availability", trainer, mapOf("slots" to badStart)).status)
+    }
+
+    @Test
     fun `haftaya ozel duzen sadece o haftayi degistirir, kapali duzen her saati kapatir`() {
         val trainer = "hafta-hoca@ornek.com"
         val student = "hafta-ogrenci@ornek.com"
