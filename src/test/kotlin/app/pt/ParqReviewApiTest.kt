@@ -38,8 +38,14 @@ class ParqReviewApiTest {
         }
         fun needed() = t.get("/api/relationships", trainer).body.first { it["id"].asText() == relId }["parqReviewNeeded"].asBoolean()
 
+        fun missing(who: String) = t.get("/api/relationships", who).body.first { it["id"].asText() == relId }["parqMissing"].asBoolean()
+
         assertEquals(false, needed())
+        // Form doldurulmadıysa sadece hocaya "form yok" işareti gelir.
+        assertEquals(true, missing(trainer))
+        assertEquals(false, missing(student))
         submit(false)
+        assertEquals(false, missing(trainer))
         assertEquals(true, needed())
         val first = t.get(url, trainer).body["latest"]["id"].asText()
         assertEquals(403, t.post("$url/review", student, mapOf("responseId" to first)).status)

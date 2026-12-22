@@ -71,6 +71,8 @@ data class RelationshipView(
     val canAddMeasurement: Boolean,
     /** Sadece aktif bağlantıda hocaya: öğrencinin henüz görmediği bir sağlık formu var. */
     val parqReviewNeeded: Boolean = false,
+    /** Sadece aktif bağlantıda hocaya: öğrenci sağlık formunu henüz hiç doldurmamış. */
+    val parqMissing: Boolean = false,
     /** Öğrencinin set girme yetkisi: "allow", "notify" (hocaya haber verilir) veya "deny". */
     val setPermission: String = SetPermission.ALLOW,
     /** Sadece aktif bağlantıda hocaya: öğrencinin set değiştirdiği, görülmemiş dersler; en yenisi ilk. */
@@ -176,6 +178,7 @@ class RelationshipService(
                     ?.let { ProgramRef(it, r.get(PROGRAMS.NAME), dayNames[it].orEmpty()) },
                 parqReviewNeeded = rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE &&
                     latestParq[rel.studentId]?.let { it != rel.parqReviewedId } == true,
+                parqMissing = rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE && rel.studentId !in latestParq,
                 unseenWorkoutSessionIds = unseen[rel.id].orEmpty()
                     .takeIf { rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE }.orEmpty(),
             )
@@ -519,6 +522,7 @@ class RelationshipService(
         trainerUsesPackages: Boolean,
         assignedProgram: ProgramRef?,
         parqReviewNeeded: Boolean,
+        parqMissing: Boolean,
         unseenWorkoutSessionIds: List<UUID>,
     ) = RelationshipView(
         id = rel.id,
@@ -538,6 +542,7 @@ class RelationshipService(
         calendarShared = rel.calendarShared,
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
         parqReviewNeeded = parqReviewNeeded,
+        parqMissing = parqMissing,
         setPermission = rel.setPermission,
         unseenWorkoutSessionIds = unseenWorkoutSessionIds,
     )
