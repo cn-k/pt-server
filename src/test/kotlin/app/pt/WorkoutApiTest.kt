@@ -325,6 +325,16 @@ class WorkoutApiTest {
         assertEquals(18, points[2]["totalReps"].asInt())
         assertEquals(2, points[2]["sets"].size())
         assertEquals(400, t.get("/api/relationships/${p.relId}/progress/history?weeks=0", p.student).status)
+        assertEquals(400, t.get("/api/relationships/${p.relId}/progress/history?weeks=105", p.student).status)
+        // "all": ilk antrenmanın haftasından bu haftaya kadar; sütun sayısı ve başlangıç ona göre.
+        val everything = t.get("/api/relationships/${p.relId}/progress/history?weeks=all", p.student)
+        assertEquals(200, everything.status, everything.body.toString())
+        assertEquals(3, everything.body["workouts"].size())
+        val firstWorkout = java.time.OffsetDateTime.parse(everything.body["workouts"].first()["startsAt"].asText())
+            .atZoneSameInstant(app.pt.sessions.SessionRules.ZONE).toLocalDate()
+        val from = java.time.LocalDate.parse(everything.body["from"].asText())
+        assertEquals(java.time.DayOfWeek.MONDAY, from.dayOfWeek)
+        assertTrue(!firstWorkout.isBefore(from) && firstWorkout.isBefore(from.plusWeeks(1)))
 
         // Hazır etiketleri iki taraf da görür; hocanın kendi etiketi sadece hocaya döner.
         val tagId = t.post("/api/tags", p.trainer, mapOf("name" to "Kol günü")).body["id"].asText()

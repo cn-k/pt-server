@@ -3,6 +3,7 @@ package app.pt.programs
 import app.pt.sessions.SessionRules
 import java.time.LocalDate
 import java.time.Clock
+import java.time.temporal.ChronoUnit
 import org.jooq.impl.DSL
 import org.jooq.Condition
 import app.pt.api.badRequest
@@ -107,15 +108,30 @@ class ProgressService(
     private val relationships: RelationshipService,
     private val clock: Clock,
 ) {
-    /** Son `weeks` takvim haftasının (bu hafta dahil) antrenmanları ve egzersiz bazında seyri. */
-    fun history(me: User, relationshipId: UUID, weeks: Int?): ProgressHistory {
+    /**
+     * Son `weeks` takvim haftasının (bu hafta dahil) antrenmanları ve egzersiz bazında seyri. `all`: ilk antrenmanın
+     * haftasından bu haftaya kadar, en fazla [MAX_WEEKS] hafta.
+     */
+    fun history(me: User, relationshipId: UUID, weeks: Int?, all: Boolean = false): ProgressHistory {
         requireViewer(me, relationshipId)
-        val n = weeks ?: DEFAULT_WEEKS
-        if (n !in 1..MAX_WEEKS) throw badRequest("invalid_weeks", "Hafta sayısı 1 ile $MAX_WEEKS arasında olmalı")
+        val requested = weeks ?: DEFAULT_WEEKS
+        if (!all && requested !in 1..MAX_WEEKS) throw badRequest("invalid_weeks", "Hafta sayısı 1 ile $MAX_WEEKS arasında olmalı")
         val today = clock.instant().atZone(SessionRules.ZONE).toLocalDate()
-        val from = today.minusDays(today.dayOfWeek.value - 1L).minusWeeks(n - 1L)
+        val thisMonday = today.minusDays(today.dayOfWeek.value - 1L)
+        val ids = completedWithSets(
+            relationshipId,
+            if (all) DSL.noCondition() else SESSIONS.STARTS_AT.ge(thisMonday.minusWeeks(requested - 1L).atStartOfDay(SessionRules.ZONE).toOffsetDateTime()),
+            limit = MAX_HISTORY_WORKOUTS,
+        )
+        var rows = setRows(relationshipId, ids)
+        val n = if (all) {
+            val first = rows.minOfOrNull { it.startsAt.atZoneSameInstant(SessionRules.ZONE).toLocalDate() } ?: today
+            val firstMonday = first.minusDays(first.dayOfWeek.value - 1L)
+            (ChronoUnit.WEEKS.between(firstMonday, thisMonday).toInt() + 1).coerceIn(1, MAX_WEEKS)
+        } else requested
+        val from = thisMonday.minusWeeks(n - 1L)
         val since = from.atStartOfDay(SessionRules.ZONE).toOffsetDateTime()
-        val rows = setRows(relationshipId, completedWithSets(relationshipId, SESSIONS.STARTS_AT.ge(since), limit = MAX_HISTORY_WORKOUTS))
+        if (all) rows = rows.filter { !it.startsAt.isBefore(since) }
         val tags = tagsFor(me, rows.map { it.exerciseId }.distinct())
         val exercises = rows.groupBy { it.exerciseId }
             .map { (exerciseId, sets) ->
@@ -309,7 +325,7 @@ class ProgressService(
         const val MAX_WINDOW = 20
         const val CHART_WORKOUTS = 12
         const val DEFAULT_WEEKS = 12
-        const val MAX_WEEKS = 52
+        const val MAX_WEEKS = 104
         private const val MAX_HISTORY_WORKOUTS = 400
     }
 }
