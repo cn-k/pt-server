@@ -36,6 +36,7 @@ import app.pt.programs.WorkoutService
 import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.AssignProgramRequest
 import app.pt.relationships.CalendarSharingRequest
+import app.pt.relationships.MeasurementEvaluationRequest
 import app.pt.relationships.ProgramSharingRequest
 import app.pt.relationships.SetPermissionRequest
 import app.pt.relationships.CreateRelationshipRequest
@@ -266,6 +267,9 @@ class ApiServer(
         }
         app.put("/api/relationships/{id}/calendar-sharing") { ctx ->
             ctx.json(relationships.setCalendarSharing(ctx.user(), ctx.uuidParam("id"), ctx.body<CalendarSharingRequest>()))
+        }
+        app.put("/api/relationships/{id}/measurement-evaluation") { ctx ->
+            ctx.json(relationships.setMeasurementEvaluation(ctx.user(), ctx.uuidParam("id"), ctx.body<MeasurementEvaluationRequest>()))
         }
         app.get("/api/relationships/{id}/busy") { ctx ->
             ctx.json(

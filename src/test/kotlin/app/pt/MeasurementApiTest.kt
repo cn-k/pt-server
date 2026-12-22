@@ -61,18 +61,42 @@ class MeasurementApiTest {
         val url = "/api/relationships/$relId/measurements"
         val folds = mapOf("bicepsMm" to 8, "tricepsMm" to 12, "subscapularMm" to 14, "suprailiacMm" to 16)
         // Cinsiyet ve doğum tarihi yoksa hesaplanamaz; ölçüm yine kaydedilir.
-        assertTrue(t.post(url, trainer, folds).body["bodyFatPct"].isNull)
+        val unknown = t.post(url, trainer, folds).body
+        assertTrue(unknown["bodyFatPct"].isNull)
+        assertTrue(unknown["bodyFatSource"].isNull)
 
         t.patch("/api/me", student, mapOf("gender" to "male", "birthDate" to LocalDate.now().minusYears(25).toString()))
         // Toplam 50 mm, erkek 20-29: D = 1.1631 - 0.0632 * log10(50) = 1.05573; Siri: 495/D - 450 = 18.9
         val computed = t.post(url, trainer, folds)
         assertEquals(0, BigDecimal("18.9").compareTo(computed.body["bodyFatPct"].decimalValue()), computed.body.toString())
-        // Elle girilen oran korunur.
+        assertEquals("skinfold", computed.body["bodyFatSource"].asText())
+        // Elle girilen oran korunur ve kaynağı "cihaz" olarak işaretlenir.
         val manual = t.post(url, trainer, folds + ("bodyFatPct" to 20))
         assertEquals(20, manual.body["bodyFatPct"].asInt())
+        assertEquals("device", manual.body["bodyFatSource"].asText())
+        // Yağ oranı olmayan ölçümde kaynak da yoktur.
+        assertTrue(t.post(url, trainer, mapOf("weightKg" to 80)).body["bodyFatSource"].isNull)
         assertEquals(201, t.post(url, trainer, mapOf("heightCm" to 180, "neckCm" to 38, "calfCm" to 37)).status)
         assertEquals(0, BigDecimal("41.5").compareTo(t.post(url, trainer, mapOf("musclePct" to 41.5)).body["musclePct"].decimalValue()))
         assertEquals(400, t.post(url, trainer, mapOf("musclePct" to 95)).status)
+    }
+
+    @Test
+    fun `olcum degerlendirmesini ogrenci gormesi hocanin anahtarina baglidir`() {
+        val (trainer, student, relId) = pair()
+        val url = "/api/relationships/$relId/measurement-evaluation"
+        fun shared(who: String) = t.get("/api/relationships", who).body.first { it["id"].asText() == relId }["measurementEvalShared"].asBoolean()
+
+        // Varsayılan kapalı: öğrenci ham değerleri görür, renkli değerlendirmeyi görmez.
+        assertEquals(false, shared(trainer))
+        assertEquals(false, shared(student))
+        assertEquals(403, t.put(url, student, mapOf("shared" to true)).status)
+        assertEquals(400, t.put(url, trainer, emptyMap<String, Any>()).status)
+        val on = t.put(url, trainer, mapOf("shared" to true))
+        assertEquals(200, on.status, on.body.toString())
+        assertEquals(true, on.body["measurementEvalShared"].asBoolean())
+        assertEquals(true, shared(student))
+        assertEquals(false, t.put(url, trainer, mapOf("shared" to false)).body["measurementEvalShared"].asBoolean())
     }
 
     @Test

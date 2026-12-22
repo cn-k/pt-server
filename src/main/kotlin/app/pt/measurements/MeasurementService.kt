@@ -27,6 +27,8 @@ data class MeasurementView(
     val measuredOn: LocalDate,
     val weightKg: BigDecimal?,
     val bodyFatPct: BigDecimal?,
+    /** Yağ oranının kaynağı: "device" (elle girilen), "skinfold" (deri kıvrımından hesaplanan); yağ oranı yoksa null. */
+    val bodyFatSource: String?,
     val musclePct: BigDecimal?,
     val waistCm: BigDecimal?,
     val hipCm: BigDecimal?,
@@ -143,8 +145,13 @@ class MeasurementService(
             @Suppress("UNCHECKED_CAST")
             record.set(field as TableField<BodyMeasurementsRecord, BigDecimal?>, value)
         }
-        // Yağ oranı elle girilmediyse 4 bölge deri kıvrımından hesaplanır.
-        if (record.bodyFatPct == null) record.bodyFatPct = skinfoldBodyFat(studentId, body, measuredOn)
+        // Yağ oranı elle girilmediyse 4 bölge deri kıvrımından hesaplanır; kaynağı ayrıca tutulur.
+        if (record.bodyFatPct != null) {
+            record.bodyFatSource = BODY_FAT_DEVICE
+        } else {
+            record.bodyFatPct = skinfoldBodyFat(studentId, body, measuredOn)
+            if (record.bodyFatPct != null) record.bodyFatSource = BODY_FAT_SKINFOLD
+        }
         record.store()
         return record.toView(me)
     }
@@ -192,6 +199,7 @@ class MeasurementService(
         measuredOn = measuredOn,
         weightKg = weightKg,
         bodyFatPct = bodyFatPct,
+        bodyFatSource = bodyFatSource,
         musclePct = musclePct,
         waistCm = waistCm,
         hipCm = hipCm,
@@ -211,6 +219,8 @@ class MeasurementService(
     )
 
     companion object {
+        const val BODY_FAT_DEVICE = "device"
+        const val BODY_FAT_SKINFOLD = "skinfold"
         const val MAX_LIST = 200
 
         // Yaş grupları: 19 ve altı, 20-29, 30-39, 40-49, 50 ve üstü. (c, m): yoğunluk = c - m * log10(toplam mm).
