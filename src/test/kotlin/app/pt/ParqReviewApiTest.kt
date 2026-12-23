@@ -25,7 +25,13 @@ class ParqReviewApiTest {
         val code = t.createInvite(trainer).body["code"].asText()
         val relId = t.post("/api/invites/accept", student, mapOf("code" to code)).body["id"].asText()
         val url = "/api/relationships/$relId/parq"
+        fun consent(who: String) =
+            t.get("/api/relationships", who).body.first { it["id"].asText() == relId }["studentHealthConsent"]
+        // Rıza durumu sadece hocaya gelir.
+        assertEquals(false, consent(trainer).asBoolean())
         t.patch("/api/me", student, mapOf("healthDataConsent" to true))
+        assertEquals(true, consent(trainer).asBoolean())
+        assertEquals(true, consent(student)?.isNull ?: true)
         fun submit(g1: Boolean) {
             t.clock.now = t.clock.now.plusSeconds(60)
             val answers = (1..7).associate { "g$it" to false }.toMutableMap<String, Boolean>()

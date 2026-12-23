@@ -75,6 +75,8 @@ data class RelationshipView(
     val parqReviewNeeded: Boolean = false,
     /** Sadece aktif bağlantıda hocaya: öğrenci sağlık formunu henüz hiç doldurmamış. */
     val parqMissing: Boolean = false,
+    /** Sadece aktif bağlantıda hocaya: öğrenci sağlık verileri için açık rıza verdi mi; diğer durumlarda null. */
+    val studentHealthConsent: Boolean? = null,
     /** Öğrencinin set girme yetkisi: "allow", "notify" (hocaya haber verilir) veya "deny". */
     val setPermission: String = SetPermission.ALLOW,
     /** Sadece aktif bağlantıda hocaya: öğrencinin set değiştirdiği, görülmemiş dersler; en yenisi ilk. */
@@ -149,6 +151,12 @@ class RelationshipService(
         val myStudents = rows.map { it.into(RELATIONSHIPS) }
             .filter { it.trainerId == me.id && it.status == RelationshipStatus.ACTIVE }
             .map { it.studentId }
+        val consented: Set<UUID> = dsl.select(USERS.ID)
+            .from(USERS)
+            .where(USERS.ID.`in`(myStudents))
+            .and(USERS.HEALTH_CONSENT_AT.isNotNull)
+            .fetch { it.value1()!! }
+            .toSet()
         val latestParq: Map<UUID, UUID> = dsl.select(PARQ_RESPONSES.USER_ID, PARQ_RESPONSES.ID)
             .from(PARQ_RESPONSES)
             .where(PARQ_RESPONSES.USER_ID.`in`(myStudents))
@@ -183,6 +191,8 @@ class RelationshipService(
                 parqReviewNeeded = rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE &&
                     latestParq[rel.studentId]?.let { it != rel.parqReviewedId } == true,
                 parqMissing = rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE && rel.studentId !in latestParq,
+                studentHealthConsent = (rel.studentId in consented)
+                    .takeIf { rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE },
                 unseenWorkoutSessionIds = unseen[rel.id].orEmpty()
                     .takeIf { rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE }.orEmpty(),
             )
@@ -540,6 +550,7 @@ class RelationshipService(
         assignedProgram: ProgramRef?,
         parqReviewNeeded: Boolean,
         parqMissing: Boolean,
+        studentHealthConsent: Boolean?,
         unseenWorkoutSessionIds: List<UUID>,
     ) = RelationshipView(
         id = rel.id,
@@ -561,6 +572,7 @@ class RelationshipService(
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
         parqReviewNeeded = parqReviewNeeded,
         parqMissing = parqMissing,
+        studentHealthConsent = studentHealthConsent,
         setPermission = rel.setPermission,
         unseenWorkoutSessionIds = unseenWorkoutSessionIds,
     )
