@@ -104,7 +104,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
             notifications,
             gyms,
             ClassService(database.dsl, gyms, clock),
-            GymScheduleService(database.dsl, gyms, credits),
+            GymScheduleService(database.dsl, gyms, credits, clock),
             versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"

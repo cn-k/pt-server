@@ -2,11 +2,13 @@ package app.pt.gyms
 
 import app.pt.api.badRequest
 import app.pt.api.forbidden
+import app.pt.api.notFound
 import app.pt.credits.CreditService
 import app.pt.credits.PackageStatus
 import app.pt.credits.PackageView
 import app.pt.db.generated.Tables.GYMS
 import app.pt.db.generated.Tables.GYM_MEMBERS
+import app.pt.db.generated.Tables.GYM_STUDENTS
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
@@ -15,9 +17,13 @@ import app.pt.sessions.SessionRules
 import app.pt.sessions.SessionStatus
 import app.pt.users.User
 import app.pt.users.UserRef
+import org.jooq.Condition
 import org.jooq.DSLContext
+import org.jooq.impl.DSL
+import java.time.Clock
 import java.time.Duration
 import java.time.OffsetDateTime
+import java.time.YearMonth
 import java.util.UUID
 
 /** Hocanın salona görünen birebir ya da ortak dersi. `students` yalnızca o salona görünen öğrencilerdir. */
@@ -37,14 +43,43 @@ data class GymBusyView(val trainer: UserRef, val gymIds: List<UUID>, val startsA
 
 data class GymScheduleView(val lessons: List<GymLessonView>, val busy: List<GymBusyView>)
 
-/** Salona görünen öğrenci ve paketleri; yönetici sadece görür. remaining: hiç paket yoksa null. */
-data class GymSharedStudentView(
+/** Üyenin salondaki bir hocayla, salona görünen çalışması; yönetici sadece görür. remaining: hiç paket yoksa null. */
+data class GymWorkView(
     val relationshipId: UUID,
     val trainer: UserRef,
-    val student: UserRef,
-    val sharedFrom: OffsetDateTime,
     val remaining: Int?,
     val packages: List<PackageView>,
+)
+
+/** lastVisitAt: salona görünen son yapılmış ders (birebir ya da grup); özel dersler sayılmaz. */
+data class GymStudentView(
+    val student: UserRef,
+    val joinedAt: OffsetDateTime,
+    val lastVisitAt: OffsetDateTime?,
+    val work: List<GymWorkView>,
+)
+
+/** title: grup dersinin adı, birebir derste null. status: scheduled, attended, no_show, cancelled. */
+data class GymVisitView(
+    val id: UUID,
+    val title: String?,
+    val trainer: UserRef,
+    val startsAt: OffsetDateTime,
+    val endsAt: OffsetDateTime,
+    val status: String,
+)
+
+data class GymStudentDetail(
+    val student: GymStudentView,
+    val phone: String?,
+    /** Bu ay geldiği dersler. */
+    val attendedThisMonth: Int,
+    val attended: Int,
+    val noShow: Int,
+    /** Salona görünen birebir ve ortak dersler, en yenisi ilk. */
+    val lessons: List<GymVisitView>,
+    /** Bu şubedeki grup dersleri, en yenisi ilk. */
+    val classes: List<GymVisitView>,
 )
 
 /** Yöneticinin salt okunur görünümü: hocaların dersleri ve salona görünen öğrencilerin paketleri. Bağ kuralı [GymLinks]. */
@@ -52,6 +87,7 @@ class GymScheduleService(
     private val dsl: DSLContext,
     private val gyms: GymService,
     private val credits: CreditService,
+    private val clock: Clock = Clock.systemUTC(),
 ) {
     private val zone = SessionRules.ZONE
 
@@ -128,32 +164,130 @@ class GymScheduleService(
         return GymScheduleView(lessons, busy)
     }
 
-    /** Şubeye görünen öğrenciler, paket ve ücretleriyle; sadece yöneticiye. */
-    fun sharedStudents(me: User, gymId: UUID): List<GymSharedStudentView> {
-        if (GymRole.MANAGER !in gyms.requireMember(me, gymId).roles) throw forbidden("Bunu sadece salon yöneticisi görebilir")
-        val trainer = USERS.`as`("trainer")
-        val student = USERS.`as`("student")
-        return dsl.select(
-            RELATIONSHIPS.ID, RELATIONSHIPS.GYM_SHARED_FROM, trainer.ID, trainer.DISPLAY_NAME, student.ID, student.DISPLAY_NAME,
+    /** Şubenin bütün üyeleri; hocası salona görünüyorsa paketleriyle. Sadece yöneticiye. */
+    fun students(me: User, gymId: UUID): List<GymStudentView> {
+        requireManager(me, gymId)
+        return studentViews(gymId, null)
+    }
+
+    /** Bir üyenin sayfası: gelme durumu, dersleri ve paketleri. Ölçüm, sağlık formu ve antrenman verilmez. */
+    fun student(me: User, gymId: UUID, studentId: UUID): GymStudentDetail {
+        requireManager(me, gymId)
+        val view = studentViews(gymId, studentId).singleOrNull() ?: throw notFound("Öğrenci bu salonda yok")
+        val lessons = visits(sharedLesson(gymId), studentId)
+        val classes = visits(gymClass(gymId), studentId)
+        val all = lessons + classes
+        val attended = all.filter { it.status == ATTENDED }
+        val month = YearMonth.now(clock.withZone(zone))
+        return GymStudentDetail(
+            student = view,
+            phone = dsl.select(USERS.PHONE).from(USERS).where(USERS.ID.eq(studentId)).fetchOne(USERS.PHONE),
+            attendedThisMonth = attended.count { YearMonth.from(it.startsAt) == month },
+            attended = attended.size,
+            noShow = all.count { it.status == NO_SHOW },
+            lessons = lessons,
+            classes = classes,
         )
+    }
+
+    private fun requireManager(me: User, gymId: UUID) {
+        if (GymRole.MANAGER !in gyms.requireMember(me, gymId).roles) throw forbidden("Bunu sadece salon yöneticisi görebilir")
+    }
+
+    private fun studentViews(gymId: UUID, studentId: UUID?): List<GymStudentView> {
+        val members = dsl.select(USERS.ID, USERS.DISPLAY_NAME, GYM_STUDENTS.JOINED_AT).from(GYM_STUDENTS)
+            .join(USERS).on(USERS.ID.eq(GYM_STUDENTS.STUDENT_ID))
+            .where(GYM_STUDENTS.GYM_ID.eq(gymId))
+            .and(if (studentId == null) DSL.noCondition() else USERS.ID.eq(studentId))
+            .orderBy(USERS.DISPLAY_NAME, USERS.ID)
+            .fetch()
+        val works = dsl.select(RELATIONSHIPS.ID, RELATIONSHIPS.STUDENT_ID, RELATIONSHIPS.GYM_SHARED_FROM, USERS.ID, USERS.DISPLAY_NAME)
             .from(RELATIONSHIPS)
-            .join(trainer).on(trainer.ID.eq(RELATIONSHIPS.TRAINER_ID))
-            .join(student).on(student.ID.eq(RELATIONSHIPS.STUDENT_ID))
+            .join(USERS).on(USERS.ID.eq(RELATIONSHIPS.TRAINER_ID))
             .where(RELATIONSHIPS.GYM_ID.eq(gymId))
             .and(RELATIONSHIPS.STATUS.eq("active"))
-            .orderBy(student.DISPLAY_NAME, RELATIONSHIPS.ID)
+            .and(if (studentId == null) DSL.noCondition() else RELATIONSHIPS.STUDENT_ID.eq(studentId))
+            .orderBy(USERS.DISPLAY_NAME, RELATIONSHIPS.ID)
             .fetch()
-            .map { r ->
-                val packages = credits.packagesSince(r.get(RELATIONSHIPS.ID), r.get(RELATIONSHIPS.GYM_SHARED_FROM))
-                GymSharedStudentView(
-                    relationshipId = r.get(RELATIONSHIPS.ID),
-                    trainer = UserRef(r.get(trainer.ID), r.get(trainer.DISPLAY_NAME)),
-                    student = UserRef(r.get(student.ID), r.get(student.DISPLAY_NAME)),
-                    sharedFrom = r.get(RELATIONSHIPS.GYM_SHARED_FROM).atZoneSameInstant(zone).toOffsetDateTime(),
-                    remaining = packages.takeIf { it.isNotEmpty() }
-                        ?.filter { it.status == PackageStatus.ACTIVE && !it.expired }?.sumOf { it.remaining },
-                    packages = packages,
+        val packages = credits.packagesSince(works.associate { it.get(RELATIONSHIPS.ID) to it.get(RELATIONSHIPS.GYM_SHARED_FROM) })
+        val workByStudent = works.groupBy({ it.get(RELATIONSHIPS.STUDENT_ID) }) { r ->
+            val own = packages[r.get(RELATIONSHIPS.ID)].orEmpty()
+            GymWorkView(
+                relationshipId = r.get(RELATIONSHIPS.ID),
+                trainer = UserRef(r.get(USERS.ID), r.get(USERS.DISPLAY_NAME)),
+                remaining = own.takeIf { it.isNotEmpty() }
+                    ?.filter { it.status == PackageStatus.ACTIVE && !it.expired }?.sumOf { it.remaining },
+                packages = own,
+            )
+        }
+        val lastVisit = listOf(sharedLesson(gymId), gymClass(gymId)).flatMap { visible ->
+            dsl.select(SESSION_PARTICIPANTS.STUDENT_ID, DSL.max(SESSIONS.STARTS_AT))
+                .from(SESSION_PARTICIPANTS)
+                .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
+                .leftJoin(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+                .where(visible)
+                .and(SESSION_PARTICIPANTS.STATUS.eq("attended"))
+                .and(SESSIONS.STATUS.notIn(SessionStatus.CANCELLED, SessionStatus.NO_SHOW))
+                .and(if (studentId == null) DSL.noCondition() else SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId))
+                .groupBy(SESSION_PARTICIPANTS.STUDENT_ID)
+                .fetch { it.value1() to it.value2() }
+        }.groupBy({ it.first }, { it.second }).mapValues { (_, dates) -> dates.maxBy { it.toInstant() } }
+        return members.map { m ->
+            GymStudentView(
+                student = UserRef(m.value1(), m.value2()),
+                joinedAt = local(m.value3()),
+                lastVisitAt = lastVisit[m.value1()]?.let(::local),
+                work = workByStudent[m.value1()].orEmpty(),
+            )
+        }
+    }
+
+    /** Bu şubeye bağlı çalışmanın, bağ kurulduktan sonraki dersleri. RELATIONSHIPS birleştirilmiş olmalı. */
+    private fun sharedLesson(gymId: UUID): Condition =
+        SESSIONS.CAPACITY.isNull.and(RELATIONSHIPS.GYM_ID.eq(gymId)).and(SESSIONS.STARTS_AT.ge(RELATIONSHIPS.GYM_SHARED_FROM))
+
+    private fun gymClass(gymId: UUID): Condition = SESSIONS.CAPACITY.isNotNull.and(SESSIONS.GYM_ID.eq(gymId))
+
+    private fun visits(visible: Condition, studentId: UUID): List<GymVisitView> =
+        dsl.select(
+            SESSIONS.ID, SESSIONS.TITLE, SESSIONS.STARTS_AT, SESSIONS.ENDS_AT, SESSIONS.STATUS, SESSIONS.TRAINER_ID,
+            USERS.DISPLAY_NAME, SESSION_PARTICIPANTS.STATUS,
+        )
+            .from(SESSION_PARTICIPANTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
+            .join(USERS).on(USERS.ID.eq(SESSIONS.TRAINER_ID))
+            .leftJoin(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+            .where(SESSION_PARTICIPANTS.STUDENT_ID.eq(studentId))
+            .and(visible)
+            .and(SESSIONS.STATUS.notIn(SessionStatus.REQUESTED, SessionStatus.REJECTED))
+            .and(SESSION_PARTICIPANTS.STATUS.ne("invited"))
+            .orderBy(SESSIONS.STARTS_AT.desc(), SESSIONS.ID)
+            .limit(MAX_VISITS)
+            .fetch { r ->
+                val session = r.get(SESSIONS.STATUS)
+                val own = r.get(SESSION_PARTICIPANTS.STATUS)
+                GymVisitView(
+                    id = r.get(SESSIONS.ID),
+                    title = r.get(SESSIONS.TITLE),
+                    trainer = UserRef(r.get(SESSIONS.TRAINER_ID), r.get(USERS.DISPLAY_NAME)),
+                    startsAt = local(r.get(SESSIONS.STARTS_AT)),
+                    endsAt = local(r.get(SESSIONS.ENDS_AT)),
+                    status = when {
+                        session == SessionStatus.CANCELLED || own == "cancelled" -> SessionStatus.CANCELLED
+                        session == SessionStatus.NO_SHOW || own == "no_show" -> NO_SHOW
+                        own == "attended" || session == SessionStatus.COMPLETED -> ATTENDED
+                        else -> SessionStatus.SCHEDULED
+                    },
                 )
             }
+
+    private fun local(at: OffsetDateTime): OffsetDateTime = at.atZoneSameInstant(zone).toOffsetDateTime()
+
+    companion object {
+        private const val ATTENDED = "attended"
+        private const val NO_SHOW = "no_show"
+
+        /** Öğrenci sayfasında birebir ve grup dersleri için ayrı ayrı en fazla bu kadar kayıt; oranlar da bunlardan hesaplanır. */
+        private const val MAX_VISITS = 300
     }
 }

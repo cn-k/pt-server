@@ -107,6 +107,14 @@ class GymLinkApiTest {
     private fun titles(who: String): List<String> = t.database.dsl.select(NOTIFICATION_OUTBOX.TITLE).from(NOTIFICATION_OUTBOX)
         .where(NOTIFICATION_OUTBOX.USER_ID.eq(UUID.fromString(userId(who)))).fetch(NOTIFICATION_OUTBOX.TITLE)
 
+    private fun students(g: Gym): JsonNode = t.get("/api/gyms/${g.id}/students", g.manager).body
+
+    private fun studentPage(g: Gym, who: String): JsonNode {
+        val r = t.get("/api/gyms/${g.id}/students/${userId(who)}", g.manager)
+        assertEquals(200, r.status, r.body.toString())
+        return r.body
+    }
+
     private fun setGym(id: String, who: String, private: Boolean, gymId: String? = null) =
         t.put("/api/relationships/$id/gym", who, mapOf("private" to private, "gymId" to gymId))
 
@@ -189,7 +197,8 @@ class GymLinkApiTest {
         val r = connect(tr, st)
         joinGym(tr, g.trainerCode)
         joinGym(st, g.studentCode)
-        lesson(r, tr, st, monday(10))
+        val lessonId = lesson(r, tr, st, monday(10))
+        assertEquals(listOf(lessonId), studentPage(g, st)["lessons"].map { it["id"].asText() })
 
         assertEquals(403, setGym(r, st, private = true).status)
         assertEquals(400, setGym(r, tr, private = false, gymId = gym().id).status)
@@ -201,7 +210,10 @@ class GymLinkApiTest {
         assertEquals(0, s["lessons"].size())
         assertEquals(1, s["busy"].size())
         assertFalse(s.toString().contains(userId(st)))
-        assertEquals(0, t.get("/api/gyms/${g.id}/shared-students", g.manager).body.size())
+        // Üye olarak adı durur; hocası, dersleri ve paketi görünmez.
+        assertEquals(0, students(g).single()["work"].size())
+        assertEquals(0, studentPage(g, st)["lessons"].size())
+        assertFalse(studentPage(g, st).toString().contains(userId(tr)))
 
         // Çalışma bitip yeniden başlasa da özel kalır.
         assertEquals(200, t.post("/api/relationships/$r/end", tr).status)
@@ -231,9 +243,9 @@ class GymLinkApiTest {
         joinGym(st, g.studentCode)
         lesson(r, tr, st, monday(10))
 
-        val res = t.get("/api/gyms/${g.id}/shared-students", g.manager)
+        val res = t.get("/api/gyms/${g.id}/students", g.manager)
         assertEquals(200, res.status, res.body.toString())
-        val one = res.body.single()
+        val one = res.body.single()["work"].single()
         assertEquals(9, one["remaining"].asInt())
         // Bağdan önce kapatılmış paket görünmez, süren paket görünür.
         assertEquals(1, one["packages"].size())
@@ -241,9 +253,9 @@ class GymLinkApiTest {
         assertTrue(one["packages"][0]["paid"].asBoolean())
         assertFalse(res.body.toString().contains("aramızda"))
 
-        assertEquals(403, t.get("/api/gyms/${g.id}/shared-students", tr).status)
-        assertEquals(403, t.get("/api/gyms/${g.id}/shared-students", st).status)
-        assertEquals(404, t.get("/api/gyms/${g.id}/shared-students", gym().manager).status)
+        assertEquals(403, t.get("/api/gyms/${g.id}/students", tr).status)
+        assertEquals(403, t.get("/api/gyms/${g.id}/students", st).status)
+        assertEquals(404, t.get("/api/gyms/${g.id}/students", gym().manager).status)
         assertEquals(404, t.get("/api/relationships/$r/credits", g.manager).status)
         assertEquals(404, t.get("/api/relationships/$r/measurements", g.manager).status)
     }
@@ -264,7 +276,7 @@ class GymLinkApiTest {
         assertEquals(a.id, gymOf(r, tr))
         assertEquals(204, t.delete("/api/gyms/${a.id}/members/${userId(tr)}?role=trainer", a.manager).status)
         assertEquals(null, gymOf(r, tr))
-        assertEquals(0, t.get("/api/gyms/${a.id}/shared-students", a.manager).body.size())
+        assertEquals(0, students(a).single()["work"].size())
     }
 
     @Test
@@ -303,7 +315,7 @@ class GymLinkApiTest {
         lesson(r, tr, st, monday(10))
         assertEquals(204, t.delete("/api/me", st).status)
         assertEquals(0, schedule(g.manager)["lessons"].size())
-        assertEquals(0, t.get("/api/gyms/${g.id}/shared-students", g.manager).body.size())
+        assertEquals(0, students(g).size())
     }
 
     @Test
@@ -365,5 +377,55 @@ class GymLinkApiTest {
         assertEquals(emptySet<String>(), teaching())
         assertFalse(t.get("/api/me", manager).body["isTrainer"].asBoolean())
         assertEquals(2, t.get("/api/gyms", manager).body.size())
+    }
+
+    @Test
+    fun `yonetici ogrenci sayfasinda gelme durumunu ve telefonu gorur, saglik verisini gormez`() {
+        val g = gym()
+        val (tr, st) = trainer() to student()
+        val r = connect(tr, st)
+        joinGym(tr, g.trainerCode)
+        joinGym(st, g.studentCode)
+        assertEquals(200, t.patch("/api/me", st, mapOf("phone" to "0532 123 45 67")).status)
+        fun openClass(hour: Int): String {
+            val c = t.post(
+                "/api/gyms/${g.id}/classes", tr,
+                mapOf("title" to "Yoga", "startsAt" to monday(hour).toOffsetDateTime().toString(), "capacity" to 5),
+            )
+            assertEquals(201, c.status, c.body.toString())
+            val id = c.body["id"].asText()
+            assertEquals(200, t.post("/api/classes/$id/join", st).status)
+            return id
+        }
+        assertTrue(students(g).single()["lastVisitAt"].isNull)
+        lesson(r, tr, st, monday(10))
+        val yoga = openClass(12)
+        val missed = openClass(14)
+        assertEquals("scheduled", studentPage(g, st)["lessons"].single()["status"].asText())
+
+        t.clock.now = monday(16).toInstant()
+        t.sessions.completePastSessions()
+        assertEquals(200, t.post("/api/classes/$missed/attendance", tr, mapOf("studentId" to userId(st), "attended" to false)).status)
+
+        val page = studentPage(g, st)
+        assertEquals("0532 123 45 67", page["phone"].asText())
+        assertEquals(2, page["attended"].asInt())
+        assertEquals(2, page["attendedThisMonth"].asInt())
+        assertEquals(1, page["noShow"].asInt())
+        assertEquals("attended", page["lessons"].single()["status"].asText())
+        assertEquals(
+            mapOf(missed to "no_show", yoga to "attended"),
+            page["classes"].associate { it["id"].asText() to it["status"].asText() },
+        )
+        // Son gelinen ders 12:00 dersi; gelinmeyen 14:00 sayılmaz.
+        val last = java.time.OffsetDateTime.parse(students(g).single()["lastVisitAt"].asText()).toInstant()
+        assertEquals(monday(12).toInstant(), last)
+        listOf("weight", "measure", "parq", "workout").forEach { assertFalse(page.toString().contains(it, ignoreCase = true), it) }
+
+        val path = "/api/gyms/${g.id}/students/${userId(st)}"
+        assertEquals(403, t.get(path, tr).status)
+        assertEquals(403, t.get(path, st).status)
+        assertEquals(404, t.get(path, gym().manager).status)
+        assertEquals(404, t.get("/api/gyms/${g.id}/students/${userId(student())}", g.manager).status)
     }
 }

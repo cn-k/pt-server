@@ -53,7 +53,7 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { AvailabilityService(get(), get(), get()) }
     single { GymService(get(), get()) }
     single { ClassService(get(), get(), get()) }
-    single { GymScheduleService(get(), get(), get()) }
+    single { GymScheduleService(get(), get(), get(), get()) }
     single { AccountService(get(), get(), get()) }
     single<PushSender> { ExpoPushSender(config.expoAccessToken) }
     single { NotificationService(get(), get(), get()) }

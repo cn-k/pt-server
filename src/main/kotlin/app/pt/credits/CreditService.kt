@@ -362,15 +362,17 @@ class CreditService(
     }
 
     /**
-     * Salon yöneticisi için: [since] anında hâlâ geçerli olan ve sonradan eklenen paketler, hocanın notu olmadan.
+     * Salon yöneticisi için, ilişki -> an: o anda hâlâ geçerli olan ve sonradan eklenen paketler, hocanın notu olmadan.
      * Yetkiyi çağıran kontrol eder.
      */
-    fun packagesSince(relationshipId: UUID, since: OffsetDateTime): List<PackageView> {
-        val day = since.atZoneSameInstant(zone).toLocalDate()
-        return packageViews(dsl, relationshipId)
-            .filter { it.closedAt?.isBefore(since) != true && it.expiresOn?.isBefore(day) != true && it.finishedOn?.isBefore(day) != true }
-            .map { it.copy(note = null) }
-    }
+    fun packagesSince(sharedFrom: Map<UUID, OffsetDateTime>): Map<UUID, List<PackageView>> =
+        packageViews(dsl, sharedFrom.keys).mapValues { (relationshipId, packages) ->
+            val since = sharedFrom.getValue(relationshipId)
+            val day = since.atZoneSameInstant(zone).toLocalDate()
+            packages
+                .filter { it.closedAt?.isBefore(since) != true && it.expiresOn?.isBefore(day) != true && it.finishedOn?.isBefore(day) != true }
+                .map { it.copy(note = null) }
+        }
 
     /**
      * [date] tarihindeki bir ders için boşta kalan hak. Hoca hiçbir öğrencisine paket girmemişse null:
@@ -680,12 +682,16 @@ class CreditService(
 
     private class Pool(val id: UUID, val from: java.time.Instant, val until: LocalDate?, var left: Int)
 
-    private fun packageViews(tx: DSLContext, relationshipId: UUID): List<PackageView> {
+    private fun packageViews(tx: DSLContext, relationshipId: UUID): List<PackageView> =
+        packageViews(tx, setOf(relationshipId))[relationshipId].orEmpty()
+
+    /** İlişki -> paketleri, en yenisi ilk; paketi olmayan ilişki yer almaz. */
+    private fun packageViews(tx: DSLContext, relationshipIds: Set<UUID>): Map<UUID, List<PackageView>> {
         val packages = tx.selectFrom(PACKAGES)
-            .where(PACKAGES.RELATIONSHIP_ID.eq(relationshipId))
+            .where(PACKAGES.RELATIONSHIP_ID.`in`(relationshipIds))
             .orderBy(PACKAGES.CREATED_AT.desc())
             .fetch()
-        if (packages.isEmpty()) return emptyList()
+        if (packages.isEmpty()) return emptyMap()
         val ids = packages.map { it.id }
         val adjustments = tx.select(PACKAGE_LEDGER.PACKAGE_ID, DSL.sum(PACKAGE_LEDGER.AMOUNT))
             .from(PACKAGE_LEDGER)
@@ -702,7 +708,7 @@ class CreditService(
             .mapValues { it.value.toMap() }
         val lastUse = lastUseDays(tx, ids)
         val today = today()
-        return packages.map { p ->
+        return packages.groupBy({ it.relationshipId }) { p ->
             val c = counts[p.id].orEmpty()
             val reserved = c[CreditState.RESERVED] ?: 0
             val consumed = c[CreditState.CONSUMED] ?: 0

@@ -315,8 +315,9 @@ class ApiServer(
         app.get("/api/gym-schedule") { ctx ->
             ctx.json(gymSchedule.schedule(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
         }
-        app.get("/api/gyms/{id}/shared-students") { ctx ->
-            ctx.json(gymSchedule.sharedStudents(ctx.user(), ctx.uuidParam("id")))
+        app.get("/api/gyms/{id}/students") { ctx -> ctx.json(gymSchedule.students(ctx.user(), ctx.uuidParam("id"))) }
+        app.get("/api/gyms/{id}/students/{userId}") { ctx ->
+            ctx.json(gymSchedule.student(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId")))
         }
         app.get("/api/gyms/{id}") { ctx -> ctx.json(gyms.detail(ctx.user(), ctx.uuidParam("id"))) }
         app.post("/api/gyms/{id}/leave") { ctx ->
