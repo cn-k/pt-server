@@ -12,6 +12,7 @@ import app.pt.credits.AdjustPackageRequest
 import app.pt.credits.PackagePaymentRequest
 import app.pt.credits.CreatePackageRequest
 import app.pt.credits.CreditService
+import app.pt.credits.TransferPackageRequest
 import app.pt.credits.UpdatePolicyRequest
 import app.pt.measurements.CreateMeasurementRequest
 import app.pt.measurements.MeasurementService
@@ -22,11 +23,13 @@ import app.pt.gyms.ClassService
 import app.pt.gyms.AddClassParticipantRequest
 import app.pt.gyms.UpdateClassRequest
 import app.pt.gyms.CreateClassRequest
+import app.pt.gyms.GymReportService
 import app.pt.gyms.GymScheduleService
 import app.pt.gyms.GymService
 import app.pt.gyms.InviteTrainerRequest
 import app.pt.gyms.JoinGymRequest
 import app.pt.gyms.LeaveGymRequest
+import app.pt.gyms.PackagesByRequest
 import app.pt.gyms.TeachingRequest
 import app.pt.health.ReviewParqRequest
 import app.pt.health.ParqService
@@ -58,6 +61,8 @@ import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipGymRequest
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RespondRequest
+import app.pt.relationships.TrainerNoteRequest
+import app.pt.relationships.TrainerNoteService
 import app.pt.sessions.AddParticipantRequest
 import app.pt.sessions.AttendanceRequest
 import app.pt.sessions.AvailabilityService
@@ -120,6 +125,8 @@ class ApiServer(
     private val gyms: GymService,
     private val classes: ClassService,
     private val gymSchedule: GymScheduleService,
+    private val gymReports: GymReportService,
+    private val trainerNotes: TrainerNoteService,
     private val publicPages: app.pt.web.PublicPages = app.pt.web.PublicPages(app.pt.web.PublicInfo()),
     private val versionGate: app.pt.web.AppVersionGate = app.pt.web.AppVersionGate(null),
 ) {
@@ -214,14 +221,18 @@ class ApiServer(
             ctx.json(credits.packageHistory(ctx.user(), ctx.uuidParam("id")))
         }
         app.put("/api/packages/{id}/payment") { ctx ->
-            ctx.json(credits.setPayment(ctx.user(), ctx.uuidParam("id"), ctx.body<PackagePaymentRequest>()))
+            ctx.jsonOrEmpty(credits.setPayment(ctx.user(), ctx.uuidParam("id"), ctx.body<PackagePaymentRequest>()))
         }
         app.post("/api/packages/{id}/adjust") { ctx ->
-            ctx.json(credits.adjust(ctx.user(), ctx.uuidParam("id"), ctx.body<AdjustPackageRequest>()))
+            ctx.jsonOrEmpty(credits.adjust(ctx.user(), ctx.uuidParam("id"), ctx.body<AdjustPackageRequest>()))
         }
         app.post("/api/packages/{id}/close") { ctx ->
             val body = if (ctx.body().isBlank()) null else ctx.body<AdjustPackageRequest>()
-            ctx.json(credits.close(ctx.user(), ctx.uuidParam("id"), body))
+            ctx.jsonOrEmpty(credits.close(ctx.user(), ctx.uuidParam("id"), body))
+        }
+        app.post("/api/packages/{id}/transfer") { ctx ->
+            credits.transfer(ctx.user(), ctx.uuidParam("id"), ctx.body<TransferPackageRequest>())
+            ctx.status(204)
         }
 
         app.get("/api/relationships") { ctx -> ctx.json(relationships.list(ctx.user())) }
@@ -234,8 +245,15 @@ class ApiServer(
         app.get("/api/relationships/{id}/profile") { ctx ->
             ctx.json(relationships.counterpartProfile(ctx.user(), ctx.uuidParam("id")))
         }
+        app.get("/api/relationships/{id}/note") { ctx -> ctx.json(trainerNotes.get(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/relationships/{id}/note") { ctx ->
+            ctx.json(trainerNotes.save(ctx.user(), ctx.uuidParam("id"), ctx.bodyAsClass(TrainerNoteRequest::class.java)))
+        }
         app.get("/api/relationships/{id}/metrics") { ctx ->
             ctx.json(sessions.metrics(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.get("/api/relationships/{id}/visits") { ctx ->
+            ctx.json(gymSchedule.relationshipVisits(ctx.user(), ctx.uuidParam("id")))
         }
         app.get("/api/relationships/{id}/history") { ctx ->
             ctx.json(sessions.history(ctx.user(), ctx.uuidParam("id")))
@@ -324,6 +342,8 @@ class ApiServer(
         app.get("/api/gym-schedule") { ctx ->
             ctx.json(gymSchedule.schedule(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
         }
+        app.get("/api/gym-reports/months") { ctx -> ctx.json(gymReports.months(ctx.user(), ctx.gymQuery())) }
+        app.get("/api/gym-reports") { ctx -> ctx.json(gymReports.report(ctx.user(), ctx.gymQuery(), ctx.queryParam("month"))) }
         app.get("/api/gyms/{id}/stats") { ctx ->
             ctx.json(gymSchedule.stats(ctx.user(), ctx.uuidParam("id"), ctx.queryParam("month")))
         }
@@ -334,6 +354,18 @@ class ApiServer(
         app.get("/api/gyms/{id}") { ctx -> ctx.json(gyms.detail(ctx.user(), ctx.uuidParam("id"))) }
         app.post("/api/gyms/{id}/leave") { ctx ->
             gyms.leave(ctx.user(), ctx.uuidParam("id"), ctx.body<LeaveGymRequest>())
+            ctx.status(204)
+        }
+        app.put("/api/gyms/{id}/packages-by") { ctx ->
+            gyms.setPackagesBy(ctx.user(), ctx.uuidParam("id"), ctx.body<PackagesByRequest>())
+            ctx.status(204)
+        }
+        app.put("/api/gyms/{id}/trainers/{userId}/packages-by") { ctx ->
+            gyms.setTrainerPackagesBy(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId"), ctx.body<PackagesByRequest>())
+            ctx.status(204)
+        }
+        app.post("/api/gyms/{id}/relationships/{relationshipId}/packages") { ctx ->
+            credits.createGymPackage(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("relationshipId"), ctx.body<CreatePackageRequest>())
             ctx.status(204)
         }
         app.post("/api/gyms/{id}/trainer-invites") { ctx ->
@@ -504,6 +536,11 @@ private inline fun <reified T : Any> Context.body(): T = try {
     throw badRequest("invalid_body", "İstek gövdesi okunamadı")
 }
 
+/** Verilecek içerik yoksa 204. */
+private fun Context.jsonOrEmpty(body: Any?) {
+    if (body == null) status(204) else json(body)
+}
+
 private fun Context.uuidParam(name: String): UUID = try {
     UUID.fromString(pathParam(name))
 } catch (e: IllegalArgumentException) {
@@ -528,7 +565,12 @@ private fun parseDate(text: String): LocalDate = try {
 }
 
 /** Grup dersinde hocanın hangi öğrencinin antrenmanıyla çalıştığı. */
-private fun Context.studentParam(): UUID? = queryParam("studentId")?.let {
+private fun Context.studentParam(): UUID? = uuidQuery("studentId")
+
+/** Boşsa yönetilen bütün şubeler. */
+private fun Context.gymQuery(): UUID? = uuidQuery("gymId")
+
+private fun Context.uuidQuery(name: String): UUID? = queryParam(name)?.let {
     try {
         UUID.fromString(it)
     } catch (e: IllegalArgumentException) {

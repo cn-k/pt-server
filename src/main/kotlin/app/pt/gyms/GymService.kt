@@ -51,6 +51,10 @@ data class GymDetail(
     val branches: List<GymRef>,
     /** `branches` içindeki diğer şubelerde olup burada olmayan hocalar; yönetici kodsuz ekleyebilir. Hocaya boş. */
     val otherTrainers: List<UserRef>,
+    /** Paketleri kim girer: trainer ya da gym. */
+    val packagesBy: String,
+    /** Hoca -> o hocanın paketlerini kim girer (şube ayarından farklıysa istisnadır); hocaya boş. */
+    val packagesByTrainer: Map<UUID, String>,
 )
 
 data class JoinGymRequest(val code: String?)
@@ -64,6 +68,9 @@ data class GymInviteView(val code: String, val expiresAt: OffsetDateTime?)
 
 /** teaching: yönetici ders de veriyor mu. gymIds: ders verdiği, yönettiği şubeler; boşsa hepsi. */
 data class TeachingRequest(val teaching: Boolean?, val gymIds: List<UUID>? = null)
+
+/** by: trainer ya da gym. */
+data class PackagesByRequest(val by: String?)
 
 data class LeaveGymRequest(val role: String?)
 
@@ -105,7 +112,43 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
                 .fetchOne(GYM_INVITES.CODE),
             branches = branches,
             otherTrainers = trainersOf(branches.map { it.id } - gymId) - trainers.toSet(),
+            packagesBy = dsl.select(GYMS.PACKAGES_BY).from(GYMS).where(GYMS.ID.eq(gymId)).fetchSingle(GYMS.PACKAGES_BY)!!,
+            packagesByTrainer = if (isManager) GymPackages.byTrainer(dsl, gymId) else emptyMap(),
         )
+    }
+
+    /** Şubede yeni paketleri kimin gireceği; istisna yapılan hocalar etkilenmez, var olan paketlerin sahibi değişmez. */
+    fun setPackagesBy(me: User, gymId: UUID, body: PackagesByRequest) = changePackagesBy(me, gymId, body) { tx, by ->
+        tx.update(GYMS).set(GYMS.PACKAGES_BY, by).where(GYMS.ID.eq(gymId)).execute()
+    }
+
+    /** Tek bir hoca için şube ayarından farklı seçim; şube ayarıyla aynıysa istisna kalkar. */
+    fun setTrainerPackagesBy(me: User, gymId: UUID, trainerId: UUID, body: PackagesByRequest) = changePackagesBy(me, gymId, body) { tx, by ->
+        val branch = tx.select(GYMS.PACKAGES_BY).from(GYMS).where(GYMS.ID.eq(gymId)).fetchSingle(GYMS.PACKAGES_BY)
+        val updated = tx.update(GYM_MEMBERS).set(GYM_MEMBERS.PACKAGES_BY, by.takeIf { it != branch })
+            .where(GYM_MEMBERS.GYM_ID.eq(gymId)).and(GYM_MEMBERS.USER_ID.eq(trainerId)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER))
+            .execute()
+        if (updated == 0) throw notFound("Bu hoca salonda yok")
+    }
+
+    /** Değişiklikten etkilenen hocalara haber verir. */
+    private fun changePackagesBy(me: User, gymId: UUID, body: PackagesByRequest, change: (DSLContext, String) -> Unit) {
+        requireManager(me, gymId)
+        val by = body.by?.takeIf { it in PackagesBy.ALL } ?: throw badRequest("invalid_by", "by 'trainer' veya 'gym' olmalı")
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            GymLinks.lock(tx)
+            val before = GymPackages.byTrainer(tx, gymId)
+            change(tx, by)
+            val name = tx.select(GYMS.NAME).from(GYMS).where(GYMS.ID.eq(gymId)).fetchSingle(GYMS.NAME)
+            GymPackages.byTrainer(tx, gymId).filter { (id, now) -> id != me.id && before[id] != now }.forEach { (id, now) ->
+                if (now == PackagesBy.GYM) {
+                    NotificationService.enqueue(tx, id, "Paketleri artık salon giriyor", "$name öğrencilerinin yeni paketlerini salon yönetimi ekler. Eklediğin paketler sende kalır.")
+                } else {
+                    NotificationService.enqueue(tx, id, "Paketleri artık sen giriyorsun", "$name öğrencilerinin yeni paketlerini sen eklersin. Salonun sattığı paketleri salon yönetir.")
+                }
+            }
+        }
     }
 
     /** Hoca daveti: tek kullanımlık, 7 gün geçerli. Hoca tek kodla seçilen şubelerin hepsine bağlanır. */
@@ -379,6 +422,11 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
                     .and(SESSIONS.STATUS.eq(SessionStatus.SCHEDULED)).and(SESSIONS.ENDS_AT.gt(now())),
             )
             if (upcoming) throw conflict("has_classes", "Önce salondaki gelecek grup derslerini iptal edin")
+            // Salonun parasını aldığı dersler salondan ayrılan hocada kalmasın.
+            val today = now().atZoneSameInstant(app.pt.sessions.SessionRules.ZONE).toLocalDate()
+            if (GymPackages.hasOpen(tx, gymId, RELATIONSHIPS.TRAINER_ID.eq(userId), today)) {
+                throw conflict("has_gym_packages", "Bu hocada salonun sattığı, bitmemiş paketler var. Önce yönetici başka hocaya aktarmalı ya da kapatmalı")
+            }
             tx.deleteFrom(GYM_MEMBERS).where(GYM_MEMBERS.GYM_ID.eq(gymId)).and(GYM_MEMBERS.USER_ID.eq(userId))
                 .and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER)).execute()
         }

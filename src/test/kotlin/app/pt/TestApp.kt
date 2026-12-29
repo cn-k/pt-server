@@ -6,6 +6,7 @@ import app.pt.config.AppConfig
 import app.pt.credits.CreditService
 import app.pt.measurements.MeasurementService
 import app.pt.gyms.ClassService
+import app.pt.gyms.GymReportService
 import app.pt.gyms.GymScheduleService
 import app.pt.gyms.GymService
 import app.pt.health.ParqService
@@ -18,6 +19,7 @@ import app.pt.programs.ProgramService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
+import app.pt.relationships.TrainerNoteService
 import app.pt.notifications.NotificationService
 import app.pt.notifications.PushMessage
 import app.pt.notifications.PushResult
@@ -95,6 +97,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
         workouts = WorkoutService(database.dsl, clock)
         val gyms = GymService(database.dsl, clock)
         classes = ClassService(database.dsl, gyms, clock)
+        val schedule = GymScheduleService(database.dsl, gyms, credits, clock)
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
             ProgramService(database.dsl), workouts, credits,
@@ -106,7 +109,9 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
             notifications,
             gyms,
             classes,
-            GymScheduleService(database.dsl, gyms, credits, clock),
+            schedule,
+            GymReportService(database.dsl, gyms, schedule, credits, clock),
+            TrainerNoteService(database.dsl, relationships, clock),
             versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"

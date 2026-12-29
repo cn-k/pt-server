@@ -15,13 +15,14 @@ import app.pt.db.generated.Tables.USERS
 import app.pt.gyms.GymLinks
 import app.pt.gyms.GymService
 import app.pt.relationships.RelationshipService
+import app.pt.relationships.TrainerNoteService
 import org.jooq.DSLContext
 import java.time.LocalDate
 import java.time.OffsetDateTime
 
 /**
  * Hesap silme. Kişi kaydı anonimleştirilir: ad soyad "(hesap silindi)" ekiyle kalır, böylece hocanın geçmiş
- * dersleri, paketleri ve gelirleri bozulmaz. E-posta, telefon, doğum tarihi, cinsiyet ve ölçümler silinir;
+ * dersleri, paketleri ve gelirleri bozulmaz. E-posta, telefon, doğum tarihi, cinsiyet, ölçümler ve hoca notları silinir;
  * aktif çalışmalar biter. Aynı e-postayla yeniden kayıt olan kişi boş, yeni bir hesapla başlar.
  */
 class AccountService(
@@ -60,6 +61,7 @@ class AccountService(
                 .set(USERS.DELETED_AT, OffsetDateTime.now())
                 .where(USERS.ID.eq(me.id))
                 .execute()
+            TrainerNoteService.deleteFor(tx, me.id)
         }
     }
 

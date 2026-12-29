@@ -26,6 +26,7 @@ import app.pt.db.generated.Tables.SESSION_SERIES
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.RelationshipsRecord
 import app.pt.gyms.GymLinks
+import app.pt.gyms.GymPackages
 import app.pt.gyms.GymRef
 import app.pt.users.ContactProfile
 import app.pt.users.User
@@ -148,7 +149,7 @@ class RelationshipService(
             .orderBy(RELATIONSHIPS.CREATED_AT.desc())
             .fetch()
         val remaining = credits.remainingByRelationship(rows.map { it.get(RELATIONSHIPS.ID) })
-        val packageTrainers = credits.trainersUsingPackages(dsl, rows.mapNotNull { it.get(RELATIONSHIPS.TRAINER_ID) })
+        val usingPackages = credits.relationshipsUsingPackages(dsl, rows.map { it.get(RELATIONSHIPS.ID) })
         val programIds = rows.mapNotNull { it.get(PROGRAMS.ID) }.distinct()
         val dayNames = if (programIds.isEmpty()) {
             emptyMap()
@@ -202,7 +203,7 @@ class RelationshipService(
                 UserRef(rel.trainerId, r.get(trainer.DISPLAY_NAME), r.get(trainer.EMAIL).takeIf { showEmail }),
                 UserRef(rel.studentId, r.get(student.DISPLAY_NAME), r.get(student.EMAIL).takeIf { showEmail }),
                 remaining[rel.id],
-                rel.trainerId in packageTrainers,
+                rel.id in usingPackages,
                 // Öğrenci, çalışma bitince atanmış programı (adını da) görmez.
                 r.get(PROGRAMS.ID)
                     ?.takeIf { rel.trainerId == me.id || rel.status == RelationshipStatus.ACTIVE }
@@ -503,6 +504,12 @@ class RelationshipService(
             val rel = loadForParty(me, id)
             if (rel.trainerId != me.id) throw forbidden("Bunu sadece hoca değiştirebilir")
             if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
+            val movesAway = private || (body.gymId != null && body.gymId != rel.gymId)
+            if (movesAway && rel.gymId != null &&
+                GymPackages.hasOpen(tx, rel.gymId, RELATIONSHIPS.ID.eq(id), java.time.LocalDate.now(app.pt.sessions.SessionRules.ZONE))
+            ) {
+                throw conflict("has_gym_packages", "Salonun sattığı paket bitmeden değiştirilemez")
+            }
             if (private) {
                 GymLinks.clear(tx, RELATIONSHIPS.ID.eq(id))
                 tx.update(RELATIONSHIPS).set(RELATIONSHIPS.GYM_PRIVATE, true).where(RELATIONSHIPS.ID.eq(id)).execute()

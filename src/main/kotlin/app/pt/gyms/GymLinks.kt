@@ -5,7 +5,10 @@ import app.pt.db.generated.Tables.GYMS
 import app.pt.db.generated.Tables.GYM_MEMBERS
 import app.pt.db.generated.Tables.GYM_STUDENTS
 import app.pt.db.generated.Tables.RELATIONSHIPS
+import app.pt.db.generated.Tables.SESSIONS
+import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.notifications.NotificationService
+import app.pt.sessions.SessionStatus
 import org.jooq.Condition
 import org.jooq.DSLContext
 import java.time.OffsetDateTime
@@ -18,6 +21,7 @@ import java.util.UUID
  */
 object GymLinks {
     private const val LOCK_KEY = 7_038_001L
+    private val SP_OF_SESSION = SESSION_PARTICIPANTS.`as`("sp")
 
     /**
      * Hoca ve öğrenci aynı anda katılırsa bağ kaçmasın diye bu işlemler sıraya girer. Kilitlenme olmaması için
@@ -64,6 +68,7 @@ object GymLinks {
     }
 
     fun clear(tx: DSLContext, which: Condition) {
+        keepPastLessons(tx, which)
         tx.update(RELATIONSHIPS)
             .setNull(RELATIONSHIPS.GYM_ID)
             .setNull(RELATIONSHIPS.GYM_SHARED_FROM)
@@ -72,12 +77,35 @@ object GymLinks {
     }
 
     fun set(tx: DSLContext, relationshipId: UUID, gymId: UUID, now: OffsetDateTime) {
+        keepPastLessons(tx, RELATIONSHIPS.ID.eq(relationshipId))
         tx.update(RELATIONSHIPS)
             .set(RELATIONSHIPS.GYM_ID, gymId)
             .set(RELATIONSHIPS.GYM_SHARED_FROM, now)
             .set(RELATIONSHIPS.GYM_PRIVATE, false)
             .where(RELATIONSHIPS.ID.eq(relationshipId))
             .execute()
+    }
+
+    /** Bağ kalkmadan önce, salona sayılmış geçmiş dersleri salona yazar; geçmiş ayların raporu değişmez. */
+    private fun keepPastLessons(tx: DSLContext, which: Condition) {
+        val rels = tx.select(RELATIONSHIPS.ID, RELATIONSHIPS.GYM_ID, RELATIONSHIPS.GYM_SHARED_FROM).from(RELATIONSHIPS)
+            .where(which).and(RELATIONSHIPS.GYM_ID.isNotNull).fetch()
+        for (r in rels) {
+            tx.update(SESSION_PARTICIPANTS)
+                .set(SESSION_PARTICIPANTS.GYM_ID, r.value2())
+                .where(SESSION_PARTICIPANTS.RELATIONSHIP_ID.eq(r.value1()))
+                .and(SESSION_PARTICIPANTS.GYM_ID.isNull)
+                .and(
+                    SESSION_PARTICIPANTS.SESSION_ID.`in`(
+                        tx.select(SESSIONS.ID).from(SESSIONS)
+                            .join(SP_OF_SESSION).on(SP_OF_SESSION.SESSION_ID.eq(SESSIONS.ID))
+                            .where(SP_OF_SESSION.RELATIONSHIP_ID.eq(r.value1()))
+                            .and(SESSIONS.STARTS_AT.ge(r.value3()))
+                            .and(SESSIONS.STATUS.`in`(SessionStatus.COMPLETED, SessionStatus.NO_SHOW, SessionStatus.CANCELLED)),
+                    ),
+                )
+                .execute()
+        }
     }
 
     fun notifyStudent(tx: DSLContext, studentId: UUID, trainerId: UUID, gymName: String) {

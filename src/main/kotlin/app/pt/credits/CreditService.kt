@@ -4,6 +4,7 @@ import app.pt.api.badRequest
 import app.pt.api.conflict
 import app.pt.api.forbidden
 import app.pt.api.notFound
+import app.pt.db.generated.Tables.GYMS
 import app.pt.db.generated.Tables.PACKAGES
 import app.pt.db.generated.Tables.PACKAGE_LEDGER
 import app.pt.db.generated.Tables.RELATIONSHIPS
@@ -13,8 +14,13 @@ import app.pt.db.generated.Tables.TRAINER_SETTINGS
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.PackagesRecord
 import app.pt.db.generated.tables.records.RelationshipsRecord
+import app.pt.gyms.GymLinks
+import app.pt.gyms.GymPackages
+import app.pt.gyms.GymRef
+import app.pt.notifications.NotificationService
 import app.pt.sessions.SessionRules
 import app.pt.users.User
+import app.pt.users.UserRef
 import org.jooq.Condition
 import org.jooq.DSLContext
 import org.jooq.impl.DSL
@@ -23,6 +29,7 @@ import java.time.Clock
 import java.time.Duration
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.YearMonth
 import java.util.UUID
 
 object CreditState {
@@ -69,6 +76,32 @@ const val LOW_CREDIT_THRESHOLD = 1
 /** Hakka işlenmemiş ders hatırlatması ve yanıtsız kalan istekler bu kadar gün gösterilir. */
 const val NOTICE_DAYS = 30L
 
+data class CreditUse(val consumed: Int, val burned: Int)
+
+/** Rapordaki paket. linked: çalışma salona bağlı ve sürüyor. paidOn: ödemenin işaretlendiği gün. */
+data class GymPackage(
+    val view: PackageView,
+    val relationshipId: UUID,
+    val linked: Boolean,
+    val gymId: UUID,
+    val trainer: UserRef,
+    val student: UserRef,
+    val paidOn: LocalDate?,
+) {
+    val price: BigDecimal get() = view.price ?: BigDecimal.ZERO
+    val createdOn: LocalDate get() = view.createdAt.toLocalDate()
+
+    /** Salonun satışı; başka hocaya aktarılan haklar yeni satış değildir. */
+    val isSale: Boolean get() = view.gym != null && !view.transferred
+
+    /** Kapatılan paketin parası beklenmez; aktarılanınki beklenir. */
+    val owed: Boolean get() = view.status == PackageStatus.ACTIVE || view.moved
+
+    /** Hakları bittiği, kapatıldığı ya da süresi dolduğu gün; sürüyorsa ya da aktarıldıysa null. */
+    val endedOn: LocalDate? get() = if (view.moved) null else
+        listOfNotNull(view.finishedOn, view.closedAt?.toLocalDate(), view.expiresOn?.takeIf { view.expired }).minOrNull()
+}
+
 object PackageStatus {
     const val ACTIVE = "active"
     const val CLOSED = "closed"
@@ -98,6 +131,9 @@ data class CreatePackageRequest(
 
 data class PackagePaymentRequest(val paid: Boolean?)
 
+/** relationshipId: kalan hakların geçeceği, aynı öğrencinin başka hocayla çalışması. */
+data class TransferPackageRequest(val relationshipId: UUID?)
+
 data class AdjustPackageRequest(val amount: Int?, val note: String? = null)
 
 data class PackageView(
@@ -119,7 +155,17 @@ data class PackageView(
     val paid: Boolean,
     /** Hakları tamamen kullanılmış pakette son hareketin günü; hakkı ya da ayrılmış dersi varsa null. */
     val finishedOn: LocalDate?,
-)
+    /** Paketi satan ve yöneten salon; hoca eklediyse null. Salonun paketinde ücret ve not hocaya verilmez. */
+    val gym: GymRef?,
+    /** Başka hocadan aktarılmış haklar: ücreti yoktur, `paid` ilk satılan paketindir. */
+    val transferred: Boolean,
+    /** Kalan hakları başka hocaya geçtiği için kapanmış. */
+    val moved: Boolean,
+) {
+    /** Hakkı ya da ayrılmış dersi olan, geçerli paket. */
+    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    val open: Boolean get() = status == PackageStatus.ACTIVE && !expired && remaining + reserved > 0
+}
 
 data class LedgerEntryView(
     val id: UUID,
@@ -151,6 +197,8 @@ data class CreditSummary(
      * şu an kullanılabilir hak varsa "haktan düş" önerilir.
      */
     val uncoveredPastLessons: List<UncoveredLessonView> = emptyList(),
+    /** Yeni paketi bu salon ekler; hoca ekliyorsa null. */
+    val packagesBy: GymRef? = null,
 )
 
 /** Hakka işlenmemiş, yapılmış bir ders. */
@@ -232,8 +280,9 @@ class CreditService(
             reserved = packages.sumOf { it.reserved },
             uncoveredUpcoming = uncovered[STATUS_SCHEDULED] ?: 0,
             uncoveredPast = uncovered[STATUS_COMPLETED] ?: 0,
-            packages = packages,
+            packages = if (rel.trainerId == me.id) packages.map { if (it.gym == null) it else it.copy(price = null, note = null) } else packages,
             history = history,
+            packagesBy = GymPackages.sellers(dsl, listOf(rel.id))[rel.id],
             uncoveredPastLessons = if (rel.trainerId == me.id && usable.sumOf { it.remaining } > 0) uncoveredLessons(rel.id) else emptyList(),
         )
     }
@@ -308,6 +357,8 @@ class CreditService(
             .from(PACKAGES)
             .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(PACKAGES.RELATIONSHIP_ID))
             .where(RELATIONSHIPS.TRAINER_ID.eq(me.id))
+            // Salonun sattığı paket hocanın geliri değildir.
+            .and(PACKAGES.GYM_ID.isNull)
             .and(PACKAGES.CREATED_AT.ge(start)).and(PACKAGES.CREATED_AT.lt(end))
             .fetch(PACKAGES.PRICE)
 
@@ -362,42 +413,111 @@ class CreditService(
     }
 
     /**
-     * Salon yöneticisi için, ilişki -> an: o anda hâlâ geçerli olan ve sonradan eklenen paketler, hocanın notu olmadan.
-     * Yetkiyi çağıran kontrol eder.
+     * Salon yöneticisi için, ilişki -> an: hocanın eklediği, o anda hâlâ geçerli olan ve sonradan eklenen paketler (hocanın notu
+     * olmadan) ile bu salonun sattığı paketlerin hepsi. Yetkiyi çağıran kontrol eder.
      */
-    fun packagesSince(sharedFrom: Map<UUID, OffsetDateTime>): Map<UUID, List<PackageView>> =
+    fun packagesSince(gymId: UUID, sharedFrom: Map<UUID, OffsetDateTime>): Map<UUID, List<PackageView>> =
         packageViews(dsl, sharedFrom.keys).mapValues { (relationshipId, packages) ->
             val since = sharedFrom.getValue(relationshipId)
             val day = since.atZoneSameInstant(zone).toLocalDate()
             packages
-                .filter { it.closedAt?.isBefore(since) != true && it.expiresOn?.isBefore(day) != true && it.finishedOn?.isBefore(day) != true }
-                .map { it.copy(note = null) }
+                .filter {
+                    if (it.gym != null) return@filter it.gym.id == gymId
+                    it.closedAt?.isBefore(since) != true && it.expiresOn?.isBefore(day) != true && it.finishedOn?.isBefore(day) != true
+                }
+                .map { if (it.gym == null) it.copy(note = null) else it }
         }
 
     /**
-     * [date] tarihindeki bir ders için boşta kalan hak. Hoca hiçbir öğrencisine paket girmemişse null:
-     * paket kullanmıyor demektir, kısıtlama yapılmaz.
+     * Raporlar için: salonların sattığı bütün paketler ve salona bağlı çalışmalarda, bağ kurulduktan sonra hocanın eklediği
+     * paketler. Yetkiyi çağıran kontrol eder.
+     */
+    fun gymPackages(gymIds: Set<UUID>): List<GymPackage> {
+        val trainer = USERS.`as`("trainer")
+        val student = USERS.`as`("student")
+        val rows = dsl.select(
+            PACKAGES.ID, PACKAGES.PAID_AT, PACKAGES.GYM_ID, RELATIONSHIPS.ID, RELATIONSHIPS.GYM_ID, RELATIONSHIPS.STATUS,
+            trainer.ID, trainer.DISPLAY_NAME, student.ID, student.DISPLAY_NAME,
+        )
+            .from(PACKAGES)
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(PACKAGES.RELATIONSHIP_ID))
+            .join(trainer).on(trainer.ID.eq(RELATIONSHIPS.TRAINER_ID))
+            .join(student).on(student.ID.eq(RELATIONSHIPS.STUDENT_ID))
+            .where(ofGyms(gymIds))
+            .orderBy(PACKAGES.CREATED_AT.desc(), PACKAGES.ID)
+            .fetch()
+        val views = packageViews(dsl, rows.map { it.get(RELATIONSHIPS.ID) }.toSet()).values.flatten().associateBy { it.id }
+        return rows.map { r ->
+            val view = views.getValue(r.get(PACKAGES.ID))
+            GymPackage(
+                view = if (view.gym == null) view.copy(note = null) else view,
+                relationshipId = r.get(RELATIONSHIPS.ID),
+                linked = r.get(RELATIONSHIPS.STATUS) == "active" && r.get(RELATIONSHIPS.GYM_ID) in gymIds,
+                gymId = r.get(PACKAGES.GYM_ID) ?: r.get(RELATIONSHIPS.GYM_ID),
+                trainer = UserRef(r.get(trainer.ID), r.get(trainer.DISPLAY_NAME)),
+                student = UserRef(r.get(student.ID), r.get(student.DISPLAY_NAME)),
+                paidOn = r.get(PACKAGES.PAID_AT)?.atZoneSameInstant(zone)?.toLocalDate(),
+            )
+        }
+    }
+
+    /** O ayki derslerde [gymPackages] paketlerinden kullanılan ve yanan haklar. */
+    fun creditUse(gymIds: Set<UUID>, month: YearMonth): CreditUse {
+        val counts = dsl.select(SESSION_PARTICIPANTS.CREDIT_STATE, DSL.count())
+            .from(SESSION_PARTICIPANTS)
+            .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
+            .join(PACKAGES).on(PACKAGES.ID.eq(SESSION_PARTICIPANTS.PACKAGE_ID))
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(PACKAGES.RELATIONSHIP_ID))
+            .where(ofGyms(gymIds))
+            .and(SESSIONS.STARTS_AT.ge(month.atDay(1).atStartOfDay(zone).toOffsetDateTime()))
+            .and(SESSIONS.STARTS_AT.lt(month.plusMonths(1).atDay(1).atStartOfDay(zone).toOffsetDateTime()))
+            .groupBy(SESSION_PARTICIPANTS.CREDIT_STATE)
+            .fetch().associate { it.value1() to it.value2() }
+        return CreditUse(counts[CreditState.CONSUMED] ?: 0, counts[CreditState.BURNED] ?: 0)
+    }
+
+    private fun ofGyms(gymIds: Set<UUID>): Condition = PACKAGES.GYM_ID.`in`(gymIds).or(
+        PACKAGES.GYM_ID.isNull.and(RELATIONSHIPS.GYM_ID.`in`(gymIds)).and(PACKAGES.CREATED_AT.ge(RELATIONSHIPS.GYM_SHARED_FROM)),
+    )
+
+    /** İlişki -> bu salonun sattığı paketler; salona artık bağlı olmayan çalışmalar dahil. */
+    fun soldBy(gymId: UUID, studentId: UUID?): Map<UUID, List<PackageView>> {
+        val ids = dsl.selectDistinct(PACKAGES.RELATIONSHIP_ID).from(PACKAGES)
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(PACKAGES.RELATIONSHIP_ID))
+            .where(PACKAGES.GYM_ID.eq(gymId))
+            .and(if (studentId == null) DSL.noCondition() else RELATIONSHIPS.STUDENT_ID.eq(studentId))
+            .fetchSet(PACKAGES.RELATIONSHIP_ID)
+        return packageViews(dsl, ids).mapValues { (_, list) -> list.filter { it.gym?.id == gymId } }
+    }
+
+    /**
+     * [date] tarihindeki bir ders için boşta kalan hak. Çalışma paketle yürümüyorsa ([relationshipsUsingPackages])
+     * null: kısıtlama yapılmaz.
      */
     fun freeCredits(tx: DSLContext, relationshipId: UUID, date: LocalDate): Int? {
         val packages = packageViews(tx, relationshipId)
         if (packages.isEmpty()) {
-            val trainerId = tx.select(RELATIONSHIPS.TRAINER_ID).from(RELATIONSHIPS)
-                .where(RELATIONSHIPS.ID.eq(relationshipId))
-                .fetchSingle(RELATIONSHIPS.TRAINER_ID)!!
-            return if (trainerId in trainersUsingPackages(tx, listOf(trainerId))) 0 else null
+            return if (relationshipId in relationshipsUsingPackages(tx, listOf(relationshipId))) 0 else null
         }
         return packages
             .filter { it.status == PackageStatus.ACTIVE && it.expiresOn?.isBefore(date) != true }
             .sumOf { it.remaining.coerceAtLeast(0) }
     }
 
-    /** Verilen hocalardan herhangi bir öğrencisine paket girmiş olanlar. */
-    fun trainersUsingPackages(tx: DSLContext, trainerIds: Collection<UUID>): Set<UUID> =
-        tx.selectDistinct(RELATIONSHIPS.TRAINER_ID)
-            .from(PACKAGES)
-            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(PACKAGES.RELATIONSHIP_ID))
-            .where(RELATIONSHIPS.TRAINER_ID.`in`(trainerIds))
-            .fetchSet(RELATIONSHIPS.TRAINER_ID)
+    /**
+     * Paketle yürüyen çalışmalar: hoca herhangi bir öğrencisine paket girmişse hepsi; salonun sattığı paket ise yalnızca
+     * o salondaki öğrencileri etkiler (hocanın özel öğrencileri etkilenmez).
+     */
+    fun relationshipsUsingPackages(tx: DSLContext, relationshipIds: Collection<UUID>): Set<UUID> {
+        val sibling = RELATIONSHIPS.`as`("sibling")
+        return tx.selectDistinct(RELATIONSHIPS.ID)
+            .from(RELATIONSHIPS)
+            .join(sibling).on(sibling.TRAINER_ID.eq(RELATIONSHIPS.TRAINER_ID))
+            .join(PACKAGES).on(PACKAGES.RELATIONSHIP_ID.eq(sibling.ID))
+            .where(RELATIONSHIPS.ID.`in`(relationshipIds))
+            .and(PACKAGES.GYM_ID.isNull.or(PACKAGES.GYM_ID.eq(RELATIONSHIPS.GYM_ID)).or(sibling.ID.eq(RELATIONSHIPS.ID)))
+            .fetchSet(RELATIONSHIPS.ID)
+    }
 
     /** Bir paketin tüm hak hareketleri, eskiden yeniye. */
     fun packageHistory(me: User, packageId: UUID): List<LedgerEntryView> {
@@ -431,7 +551,18 @@ class CreditService(
     fun createPackage(me: User, relationshipId: UUID, body: CreatePackageRequest): CreditSummary {
         val rel = loadForParty(me, relationshipId)
         if (rel.trainerId != me.id) throw forbidden("Paketi sadece hoca ekleyebilir")
-        if (rel.status != "active") throw conflict("not_active", "Bu bağlantı aktif değil")
+        insertPackage(me, rel.id, body, gymId = null)
+        return summary(me, rel.id)
+    }
+
+    /** Yönetici, paketleri salonun sattığı bir hocanın öğrencisine paket ekler. */
+    fun createGymPackage(me: User, gymId: UUID, relationshipId: UUID, body: CreatePackageRequest) {
+        if (!GymPackages.isManager(dsl, me.id, gymId)) throw notFound("Salon bulunamadı")
+        insertPackage(me, relationshipId, body, gymId)
+    }
+
+    /** gymId: paketi satan salon; hoca ekliyorsa null. Yalnızca o an yetkili olan taraf ekleyebilir. */
+    private fun insertPackage(me: User, relationshipId: UUID, body: CreatePackageRequest, gymId: UUID?) {
         val credits = body.credits ?: throw badRequest("invalid_credits", "Ders sayısı gerekli")
         if (credits !in 1..MAX_PACKAGE_CREDITS) throw badRequest("invalid_credits", "Ders sayısı 1 ile $MAX_PACKAGE_CREDITS arasında olmalı")
         if (body.expiresOn != null && body.expiresOn.isBefore(today())) {
@@ -444,7 +575,19 @@ class CreditService(
 
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
-            lockRelationship(tx, rel.id)
+            // Salon bağı ve paket ayarı bu işlem bitene kadar değişmesin.
+            GymLinks.lock(tx)
+            lockRelationship(tx, relationshipId)
+            val rel = tx.selectFrom(RELATIONSHIPS).where(RELATIONSHIPS.ID.eq(relationshipId)).fetchOne()
+            if (rel == null || (gymId != null && rel.gymId != gymId)) throw notFound("Öğrenci bu salonda yok")
+            if (rel.status != "active") throw conflict("not_active", "Bu bağlantı aktif değil")
+            val seller = GymPackages.sellers(tx, listOf(rel.id))[rel.id]
+            if (gymId == null && seller != null) {
+                throw conflict("gym_sells_packages", "Paketleri ${seller.name} yönetimi giriyor")
+            }
+            if (gymId != null && seller == null) {
+                throw conflict("trainer_sells_packages", "Bu hocanın paketlerini hoca giriyor. Hocanın sayfasından değiştirebilirsiniz.")
+            }
             tx.insertInto(PACKAGES)
                 .set(PACKAGES.ID, UUID.randomUUID())
                 .set(PACKAGES.RELATIONSHIP_ID, rel.id)
@@ -455,15 +598,71 @@ class CreditService(
                 .set(PACKAGES.NOTE, note)
                 .set(PACKAGES.PAID_AT, if (body.paid == true) now() else null)
                 .set(PACKAGES.CREATED_AT, now())
+                .set(PACKAGES.GYM_ID, gymId)
+                .set(PACKAGES.CREATED_BY, me.id)
                 .execute()
             allocateLocked(tx, rel.id, me.id)
         }
-        return summary(me, rel.id)
     }
 
-    /** Ödeme bilgisi sadece kayıttır; kapatılmış pakette de işaretlenebilir. */
-    fun setPayment(me: User, packageId: UUID, body: PackagePaymentRequest): CreditSummary {
-        val (pkg, rel) = loadPackageForTrainer(me, packageId)
+    /**
+     * Salonun paketindeki kalan hakları (planlı derslere ayrılanlar dahil) aynı öğrencinin salondaki başka bir hocasına
+     * geçirir: eski paket kapanır, yeni hocada ücretsiz bir paket açılır. Yeni satış değildir; ücret ve ödeme ilk pakette kalır.
+     */
+    fun transfer(me: User, packageId: UUID, body: TransferPackageRequest) {
+        val (pkg, from) = loadPackageForOwner(me, packageId)
+        val gymId = pkg.gymId ?: throw conflict("not_gym_package", "Yalnızca salonun sattığı paket aktarılabilir")
+        val targetId = body.relationshipId ?: throw badRequest("invalid_body", "relationshipId gerekli")
+        if (targetId == from.id) throw badRequest("same_trainer", "Paket zaten bu hocada")
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            GymLinks.lock(tx)
+            listOf(from.id, targetId).sorted().forEach { lockRelationship(tx, it) }
+            val to = tx.selectFrom(RELATIONSHIPS).where(RELATIONSHIPS.ID.eq(targetId)).fetchOne()
+            if (to == null || to.studentId != from.studentId || to.status != "active" || to.gymId != gymId) {
+                throw badRequest("invalid_target", "Yeni hoca bu salonda öğrenciyle çalışıyor olmalı")
+            }
+            val view = packageViews(tx, from.id).single { it.id == pkg.id }
+            val amount = view.remaining + view.reserved
+            if (view.status != PackageStatus.ACTIVE) throw conflict("package_closed", "Paket zaten kapatılmış")
+            if (view.expired) throw conflict("package_expired", "Paketin süresi dolmuş")
+            if (amount <= 0) throw conflict("insufficient_credits", "Pakette aktarılacak hak yok")
+
+            val oldTrainer = NotificationService.nameOf(tx, from.trainerId)
+            val newTrainer = NotificationService.nameOf(tx, to.trainerId)
+            closeLocked(tx, pkg.id, "Yeni hoca: $newTrainer", me.id)
+            val newId = UUID.randomUUID()
+            tx.insertInto(PACKAGES)
+                .set(PACKAGES.ID, newId)
+                .set(PACKAGES.RELATIONSHIP_ID, to.id)
+                .set(PACKAGES.TOTAL_CREDITS, amount)
+                .set(PACKAGES.EXPIRES_ON, pkg.expiresOn)
+                .set(PACKAGES.STATUS, PackageStatus.ACTIVE)
+                .set(PACKAGES.NOTE, "Önceki hoca: $oldTrainer")
+                .set(PACKAGES.CREATED_AT, now())
+                .set(PACKAGES.GYM_ID, gymId)
+                .set(PACKAGES.CREATED_BY, me.id)
+                .set(PACKAGES.ORIGIN_ID, pkg.originId ?: pkg.id)
+                .execute()
+            tx.update(PACKAGES).set(PACKAGES.MOVED_TO, newId).where(PACKAGES.ID.eq(pkg.id)).execute()
+            allocateLocked(tx, from.id, me.id)
+            allocateLocked(tx, to.id, me.id)
+
+            val student = NotificationService.nameOf(tx, from.studentId)
+            NotificationService.enqueue(tx, from.studentId, "Paketin aktarıldı", "Kalan $amount ders hakkın artık $newTrainer ile geçerli.")
+            if (to.trainerId != me.id) {
+                NotificationService.enqueue(tx, to.trainerId, "Sana paket aktarıldı", "$student: $amount ders hakkı.", relationshipId = to.id)
+            }
+            if (from.trainerId != me.id && from.status == "active") {
+                NotificationService.enqueue(tx, from.trainerId, "Paket başka hocaya aktarıldı", "$student: $amount ders hakkı. Yeni hocası: $newTrainer.", relationshipId = from.id)
+            }
+        }
+    }
+
+    /** Ödeme bilgisi sadece kayıttır; kapatılmış pakette de işaretlenebilir. Aktarılan pakette ilk satılan pakete yazılır. */
+    fun setPayment(me: User, packageId: UUID, body: PackagePaymentRequest): CreditSummary? {
+        val (edited, rel) = loadPackageForOwner(me, packageId)
+        val pkg = edited.originId?.let { id -> dsl.selectFrom(PACKAGES).where(PACKAGES.ID.eq(id)).fetchSingle() } ?: edited
         val paid = body.paid ?: throw badRequest("invalid_body", "paid alanı gerekli")
         // Zaten ödenmiş pakette ilk ödeme zamanı korunur.
         if (paid != (pkg.paidAt != null)) {
@@ -472,11 +671,11 @@ class CreditService(
                 .where(PACKAGES.ID.eq(pkg.id))
                 .execute()
         }
-        return summary(me, rel.id)
+        return summaryForParty(me, rel)
     }
 
-    fun adjust(me: User, packageId: UUID, body: AdjustPackageRequest): CreditSummary {
-        val (pkg, rel) = loadPackageForTrainer(me, packageId)
+    fun adjust(me: User, packageId: UUID, body: AdjustPackageRequest): CreditSummary? {
+        val (pkg, rel) = loadPackageForOwner(me, packageId)
         val amount = body.amount ?: throw badRequest("invalid_amount", "Miktar gerekli")
         if (amount == 0 || amount !in -MAX_PACKAGE_CREDITS..MAX_PACKAGE_CREDITS) {
             throw badRequest("invalid_amount", "Miktar 0 olamaz ve en fazla $MAX_PACKAGE_CREDITS olabilir")
@@ -499,34 +698,40 @@ class CreditService(
             ledger(tx, pkg.id, null, LedgerKind.ADJUST, amount, note, me.id)
             allocateLocked(tx, rel.id, me.id)
         }
-        return summary(me, rel.id)
+        return summaryForParty(me, rel)
     }
 
     /** Paketi kapatır: kalan haklar artık kullanılmaz, henüz yapılmamış derslerdeki rezerveler iade edilir. */
-    fun close(me: User, packageId: UUID, body: AdjustPackageRequest?): CreditSummary {
-        val (pkg, rel) = loadPackageForTrainer(me, packageId)
+    fun close(me: User, packageId: UUID, body: AdjustPackageRequest?): CreditSummary? {
+        val (pkg, rel) = loadPackageForOwner(me, packageId)
         if (pkg.status != PackageStatus.ACTIVE) throw conflict("package_closed", "Paket zaten kapatılmış")
         val note = cleanNote(body?.note) ?: "Paket kapatıldı"
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             lockRelationship(tx, rel.id)
-            tx.update(PACKAGES)
-                .set(PACKAGES.STATUS, PackageStatus.CLOSED)
-                .set(PACKAGES.CLOSED_AT, now())
-                .where(PACKAGES.ID.eq(pkg.id))
-                .execute()
-            val reserved = tx.select(SESSION_PARTICIPANTS.SESSION_ID, SESSION_PARTICIPANTS.STUDENT_ID)
-                .from(SESSION_PARTICIPANTS)
-                .where(SESSION_PARTICIPANTS.PACKAGE_ID.eq(pkg.id))
-                .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.RESERVED))
-                .fetch()
-            for (r in reserved) {
-                setState(tx, r.value1(), r.value2(), CreditState.NONE, null)
-                ledger(tx, pkg.id, r.value1(), LedgerKind.RELEASE, 1, note, me.id)
-            }
+            closeLocked(tx, pkg.id, note, me.id)
             allocateLocked(tx, rel.id, me.id)
         }
-        return summary(me, rel.id)
+        return summaryForParty(me, rel)
+    }
+
+    /** Paketi kapatır ve planlı derslere ayrılan haklarını geri alır. İlişki kilitli olmalı. */
+    private fun closeLocked(tx: DSLContext, packageId: UUID, note: String, actorId: UUID) {
+        val closed = tx.update(PACKAGES)
+            .set(PACKAGES.STATUS, PackageStatus.CLOSED)
+            .set(PACKAGES.CLOSED_AT, now())
+            .where(PACKAGES.ID.eq(packageId)).and(PACKAGES.STATUS.eq(PackageStatus.ACTIVE))
+            .execute()
+        if (closed == 0) throw conflict("package_closed", "Paket zaten kapatılmış")
+        val reserved = tx.select(SESSION_PARTICIPANTS.SESSION_ID, SESSION_PARTICIPANTS.STUDENT_ID)
+            .from(SESSION_PARTICIPANTS)
+            .where(SESSION_PARTICIPANTS.PACKAGE_ID.eq(packageId))
+            .and(SESSION_PARTICIPANTS.CREDIT_STATE.eq(CreditState.RESERVED))
+            .fetch()
+        for (r in reserved) {
+            setState(tx, r.value1(), r.value2(), CreditState.NONE, null)
+            ledger(tx, packageId, r.value1(), LedgerKind.RELEASE, 1, note, actorId)
+        }
     }
 
     // ---- Ders olayları (SessionService ve RelationshipService çağırır, kendi işlemleri içinde) ----
@@ -707,6 +912,12 @@ class CreditService(
             .groupBy({ it.value1() }, { it.value2() to it.value3() })
             .mapValues { it.value.toMap() }
         val lastUse = lastUseDays(tx, ids)
+        val gymNames = packages.mapNotNull { it.gymId }.toSet().takeIf { it.isNotEmpty() }?.let { gyms ->
+            tx.select(GYMS.ID, GYMS.NAME).from(GYMS).where(GYMS.ID.`in`(gyms)).fetch().associate { it.value1() to it.value2() }
+        }.orEmpty()
+        val paidOrigins = packages.mapNotNull { it.originId }.toSet().takeIf { it.isNotEmpty() }?.let { origins ->
+            tx.select(PACKAGES.ID).from(PACKAGES).where(PACKAGES.ID.`in`(origins)).and(PACKAGES.PAID_AT.isNotNull).fetchSet(PACKAGES.ID)
+        }.orEmpty()
         val today = today()
         return packages.groupBy({ it.relationshipId }) { p ->
             val c = counts[p.id].orEmpty()
@@ -727,7 +938,10 @@ class CreditService(
                 status = p.status,
                 price = p.price,
                 note = p.note,
-                paid = p.paidAt != null,
+                paid = if (p.originId == null) p.paidAt != null else p.originId in paidOrigins,
+                gym = p.gymId?.let { GymRef(it, gymNames.getValue(it)) },
+                transferred = p.originId != null,
+                moved = p.movedTo != null,
                 finishedOn = lastUse[p.id].takeIf { reserved == 0 && p.totalCredits + adj - consumed - burned <= 0 },
                 createdAt = p.createdAt.atZoneSameInstant(zone).toOffsetDateTime(),
                 closedAt = p.closedAt?.atZoneSameInstant(zone)?.toOffsetDateTime(),
@@ -789,12 +1003,24 @@ class CreditService(
         return rel
     }
 
-    private fun loadPackageForTrainer(me: User, packageId: UUID): Pair<PackagesRecord, RelationshipsRecord> {
+    /** Paketi yönetebilen tek taraf: salonun sattığını o salonun yöneticisi, hocanın eklediğini hoca. */
+    private fun loadPackageForOwner(me: User, packageId: UUID): Pair<PackagesRecord, RelationshipsRecord> {
         val pkg = dsl.selectFrom(PACKAGES).where(PACKAGES.ID.eq(packageId)).fetchOne() ?: throw notFound("Paket bulunamadı")
+        if (pkg.gymId != null) {
+            if (GymPackages.isManager(dsl, me.id, pkg.gymId)) {
+                return pkg to dsl.selectFrom(RELATIONSHIPS).where(RELATIONSHIPS.ID.eq(pkg.relationshipId)).fetchSingle()
+            }
+            loadForParty(me, pkg.relationshipId)
+            throw forbidden("Bu paketi salon yönetiyor")
+        }
         val rel = loadForParty(me, pkg.relationshipId)
         if (rel.trainerId != me.id) throw forbidden("Paketi sadece hoca düzenleyebilir")
         return pkg to rel
     }
+
+    /** Yönetici çalışmanın tarafı değilse özet verilmez (hocanın diğer paketleri ve hareketleri ona ait değildir). */
+    private fun summaryForParty(me: User, rel: RelationshipsRecord): CreditSummary? =
+        if (me.id == rel.trainerId || me.id == rel.studentId) summary(me, rel.id) else null
 
     private fun cleanNote(note: String?): String? {
         val n = note?.trim()?.ifEmpty { null } ?: return null
