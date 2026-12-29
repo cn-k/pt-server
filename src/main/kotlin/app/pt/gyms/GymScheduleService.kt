@@ -82,6 +82,30 @@ data class GymStudentDetail(
     val classes: List<GymVisitView>,
 )
 
+/**
+ * Bir ayın sayıları. lessons: yapılan birebir ve ortak dersler (salona görünenler), classes: yapılan grup dersleri,
+ * cancelled: ikisinin iptalleri, noShow: öğrencisi gelmeyen birebir dersler. classSeats / classCapacity: yapılan grup
+ * derslerinin katılan sayısı ve kontenjanı (doluluk).
+ */
+data class GymCounts(
+    val lessons: Int = 0,
+    val classes: Int = 0,
+    val cancelled: Int = 0,
+    val noShow: Int = 0,
+    val classSeats: Int = 0,
+    val classCapacity: Int = 0,
+) {
+    operator fun plus(o: GymCounts) = GymCounts(
+        lessons + o.lessons, classes + o.classes, cancelled + o.cancelled, noShow + o.noShow,
+        classSeats + o.classSeats, classCapacity + o.classCapacity,
+    )
+}
+
+data class GymTrainerStats(val trainer: UserRef, val counts: GymCounts)
+
+/** total: salondan sonradan ayrılan hocanın grup dersleri dahil. trainers: şubenin şu anki hocaları, ada göre. */
+data class GymStatsView(val month: String, val total: GymCounts, val newMembers: Int, val trainers: List<GymTrainerStats>)
+
 /** Yöneticinin salt okunur görünümü: hocaların dersleri ve salona görünen öğrencilerin paketleri. Bağ kuralı [GymLinks]. */
 class GymScheduleService(
     private val dsl: DSLContext,
@@ -187,6 +211,61 @@ class GymScheduleService(
             noShow = all.count { it.status == NO_SHOW },
             lessons = lessons,
             classes = classes,
+        )
+    }
+
+    /** Şubenin ve hocalarının aylık sayıları; ay boşsa bu ay. Sadece yöneticiye. */
+    fun stats(me: User, gymId: UUID, month: String?): GymStatsView {
+        requireManager(me, gymId)
+        val ym = if (month == null) YearMonth.now(clock.withZone(zone)) else {
+            runCatching { YearMonth.parse(month) }.getOrNull()?.takeIf { it.year in 2000..2100 }
+                ?: throw badRequest("invalid_month", "Ay YYYY-AA biçiminde olmalı")
+        }
+        val from = ym.atDay(1).atStartOfDay(zone).toOffsetDateTime()
+        val to = ym.plusMonths(1).atDay(1).atStartOfDay(zone).toOffsetDateTime()
+        val inMonth = SESSIONS.STARTS_AT.ge(from).and(SESSIONS.STARTS_AT.lt(to))
+
+        // Ortak derste birden fazla öğrenci olabilir: ders bir kez sayılır.
+        val lessons = dsl.select(SESSIONS.TRAINER_ID, SESSIONS.STATUS, DSL.countDistinct(SESSIONS.ID))
+            .from(SESSIONS)
+            .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
+            .join(RELATIONSHIPS).on(RELATIONSHIPS.ID.eq(SESSION_PARTICIPANTS.RELATIONSHIP_ID))
+            .where(inMonth).and(sharedLesson(gymId))
+            .and(SESSION_PARTICIPANTS.STATUS.notIn("invited", "cancelled").or(SESSIONS.STATUS.eq(SessionStatus.CANCELLED)))
+            .groupBy(SESSIONS.TRAINER_ID, SESSIONS.STATUS)
+            .fetch { r ->
+                val n = r.value3()
+                r.value1() to when (r.value2()) {
+                    SessionStatus.COMPLETED -> GymCounts(lessons = n)
+                    SessionStatus.CANCELLED -> GymCounts(cancelled = n)
+                    SessionStatus.NO_SHOW -> GymCounts(noShow = n)
+                    else -> GymCounts()
+                }
+            }
+        val seats = DSL.field(
+            DSL.selectCount().from(SESSION_PARTICIPANTS)
+                .where(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID)).and(SESSION_PARTICIPANTS.STATUS.ne("cancelled")),
+        )
+        val classes = dsl.select(SESSIONS.TRAINER_ID, SESSIONS.STATUS, SESSIONS.CAPACITY, seats)
+            .from(SESSIONS)
+            .where(inMonth).and(gymClass(gymId))
+            .and(SESSIONS.STATUS.`in`(SessionStatus.COMPLETED, SessionStatus.CANCELLED))
+            .fetch { r ->
+                r.value1() to if (r.value2() == SessionStatus.CANCELLED) {
+                    GymCounts(cancelled = 1)
+                } else {
+                    GymCounts(classes = 1, classSeats = r.value4(), classCapacity = r.value3())
+                }
+            }
+        val byTrainer = (lessons + classes).groupBy({ it.first }, { it.second }).mapValues { (_, l) -> l.fold(GymCounts(), GymCounts::plus) }
+        return GymStatsView(
+            month = ym.toString(),
+            total = byTrainer.values.fold(GymCounts(), GymCounts::plus),
+            newMembers = dsl.fetchCount(
+                GYM_STUDENTS,
+                GYM_STUDENTS.GYM_ID.eq(gymId).and(GYM_STUDENTS.JOINED_AT.ge(from)).and(GYM_STUDENTS.JOINED_AT.lt(to)),
+            ),
+            trainers = gyms.trainers(gymId).map { GymTrainerStats(it, byTrainer[it.id] ?: GymCounts()) },
         )
     }
 

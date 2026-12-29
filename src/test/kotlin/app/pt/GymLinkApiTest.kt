@@ -428,4 +428,58 @@ class GymLinkApiTest {
         assertEquals(404, t.get(path, gym().manager).status)
         assertEquals(404, t.get("/api/gyms/${g.id}/students/${userId(student())}", g.manager).status)
     }
+
+    @Test
+    fun `aylik ozet yalnizca salona gorunen dersleri sayar`() {
+        val g = gym()
+        val (tr, other) = trainer() to trainer()
+        val (a, own) = student() to student()
+        joinGym(tr, g.trainerCode)
+        joinGym(other, t.post("/api/gyms/${g.id}/trainer-invites", g.manager).body["code"].asText())
+        joinGym(a, g.studentCode)
+        joinGym(own, g.studentCode)
+        val rel = connect(tr, a)
+        val privateRel = connect(tr, own)
+        assertEquals(200, setGym(privateRel, tr, private = true).status)
+
+        lesson(rel, tr, a, monday(9))
+        val cancelled = lesson(rel, tr, a, monday(11))
+        val missed = lesson(rel, tr, a, monday(13))
+        lesson(privateRel, tr, own, monday(15))
+        assertEquals(200, t.post("/api/sessions/$cancelled/cancel", tr).status)
+        fun gymClass(hour: Int, trainer: String) = t.post(
+            "/api/gyms/${g.id}/classes", g.manager,
+            mapOf("title" to "Yoga", "startsAt" to monday(hour).toOffsetDateTime().toString(), "capacity" to 4, "trainerId" to userId(trainer)),
+        ).body["id"].asText()
+        val yoga = gymClass(17, tr)
+        assertEquals(200, t.post("/api/classes/$yoga/join", a).status)
+        gymClass(17, other)
+
+        val month = java.time.YearMonth.from(monday(9)).toString()
+        fun stats(who: String = g.manager, m: String = month) = t.get("/api/gyms/${g.id}/stats?month=$m", who)
+        // Henüz yapılmayan ders sayılmaz.
+        assertEquals(0, stats().body["total"]["lessons"].asInt())
+        assertEquals(1, stats().body["total"]["cancelled"].asInt())
+
+        t.clock.now = monday(22).toInstant()
+        t.sessions.completePastSessions()
+        val noShow = t.post("/api/sessions/$missed/attendance", tr, mapOf("attended" to false))
+        assertEquals(200, noShow.status, noShow.body.toString())
+        val body = stats().body
+        val mine = body["trainers"].first { it["trainer"]["id"].asText() == userId(tr) }["counts"]
+        assertEquals(listOf(1, 1, 1, 1, 1, 4), listOf("lessons", "classes", "cancelled", "noShow", "classSeats", "classCapacity").map { mine[it].asInt() })
+        assertEquals(2, body["total"]["classes"].asInt())
+        assertEquals(8, body["total"]["classCapacity"].asInt())
+        assertEquals(2, body["trainers"].size())
+        assertEquals(month, body["month"].asText())
+
+        val joined = java.time.YearMonth.now(SessionRules.ZONE).toString()
+        assertEquals(2, stats(m = joined).body["newMembers"].asInt())
+        val earlier = stats(m = java.time.YearMonth.from(monday(9)).minusMonths(3).toString()).body
+        assertEquals(0, earlier["total"]["lessons"].asInt() + earlier["total"]["classes"].asInt() + earlier["newMembers"].asInt())
+
+        assertEquals(400, stats(m = "2026-13").status)
+        assertEquals(403, stats(tr).status)
+        assertEquals(403, stats(a).status)
+    }
 }
