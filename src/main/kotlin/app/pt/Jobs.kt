@@ -47,7 +47,9 @@ class Jobs(
     fun runNotifications() {
         try {
             notifications.enqueueReminders()
-            notifications.sendPending()
+            // Kalabalık salonun ders duyurusu diğer bildirimleri bekletmesin; hata olursa 0 döner ve sonraki tura kalır.
+            var rounds = 0
+            while (notifications.sendPending() > 0 && ++rounds < MAX_SEND_ROUNDS) Unit
         } catch (e: Exception) {
             log.error("Bildirim işi hatası", e)
         }
@@ -55,5 +57,9 @@ class Jobs(
 
     override fun close() {
         executor?.shutdownNow()
+    }
+
+    private companion object {
+        const val MAX_SEND_ROUNDS = 20
     }
 }

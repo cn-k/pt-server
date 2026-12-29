@@ -44,6 +44,8 @@ data class CreateClassRequest(
     val trainerId: UUID? = null,
     /** Doluysa ders her hafta tekrarlar. */
     val repeat: ClassRepeat? = null,
+    /** true: şubenin üyelerine tek bir "Yeni grup dersi" bildirimi gider. */
+    val announce: Boolean = false,
 )
 
 /** weekdays: 1 (Pazartesi) - 7; ilk dersin günü her zaman dahildir. until: son gün (dahil), boşsa süresiz. */
@@ -200,8 +202,24 @@ class ClassService(
                     "${plan.title} · ${gym.name} · ${NotificationService.dayTime(startsAt)}$weekly", sessionId = id,
                 )
             }
+            if (body.announce) {
+                val days = weekdays.filter { until == null || !firstDate.plusDays(Math.floorMod(it - local.dayOfWeek.value, 7).toLong()).isAfter(until) }
+                val time = if (days.isEmpty()) NotificationService.dayTime(startsAt) else "her ${weekdayNames(days)} ${local.format(HOUR)}"
+                announce(tx, gymId, trainerId, me.id, "Yeni grup dersi: ${plan.title}", "${gym.name} · $time · ${NotificationService.nameOf(tx, trainerId)}", id)
+            }
         }
         return get(me, id).copy(skipped = skipped.sortedBy { it.toInstant() })
+    }
+
+    /** Şubenin üyelerine duyuru; salon duyurularını kapatan üye bunu yalnızca uygulamadaki listede görür. */
+    private fun announce(tx: DSLContext, gymId: UUID, trainerId: UUID, byUserId: UUID, title: String, text: String, classId: UUID) {
+        val members = tx.select(USERS.ID, USERS.GYM_ANNOUNCEMENTS).from(GYM_STUDENTS)
+            .join(USERS).on(USERS.ID.eq(GYM_STUDENTS.STUDENT_ID))
+            .where(GYM_STUDENTS.GYM_ID.eq(gymId)).and(USERS.ID.notIn(trainerId, byUserId))
+            .fetch { it.value1()!! to it.value2()!! }
+        tx.batched { cfg ->
+            members.forEach { (userId, push) -> NotificationService.enqueue(cfg.dsl(), userId, title, text, sessionId = classId, push = push) }
+        }
     }
 
     /**
@@ -376,6 +394,7 @@ class ClassService(
         skipped.forEach {
             NotificationService.enqueue(
                 tx, series.createdBy, "Grup dersi eklenemedi", "${series.title} · ${NotificationService.dayTime(it)} · hocanın başka dersi var",
+                forManager = GymRole.MANAGER in gyms.rolesByGym(series.createdBy)[series.gymId].orEmpty(),
             )
         }
         series.generatedUntil = until
@@ -769,6 +788,14 @@ class ClassService(
         const val MAX_CAPACITY = 100
         private const val CREDIT_INCLUDED = "included"
         private const val SERIES_ACTIVE = "active"
+        private val HOUR = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        private val WEEKDAY_NAMES = listOf("pazartesi", "salı", "çarşamba", "perşembe", "cuma", "cumartesi", "pazar")
+
+        /** "salı", "salı ve perşembe", "pazartesi, çarşamba ve cuma" */
+        private fun weekdayNames(days: List<Int>): String {
+            val names = days.sorted().map { WEEKDAY_NAMES[it - 1] }
+            return if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " ve " + names.last()
+        }
         private const val SERIES_ENDED = "ended"
     }
 }

@@ -617,4 +617,93 @@ class GymClassApiTest {
         t.clock.now = monday(12).toInstant()
         assertEquals("class_over", code(t.delete("/api/classes/$id/participants/${userId(b)}", g.manager)))
     }
+
+    // --- Duyuru ve bildirim listesi ---
+
+    private fun inbox(who: String, profile: String? = null) =
+        t.get("/api/me/notifications" + profile?.let { "?profile=$it" }.orEmpty(), who).body.toList()
+
+    private fun unread(who: String, profile: String? = null) =
+        t.get("/api/me/notifications/unread" + profile?.let { "?profile=$it" }.orEmpty(), who).body["count"].asInt()
+
+    private fun announced(g: Gym, who: String, at: ZonedDateTime, repeat: Map<String, Any?>? = null) = t.post(
+        "/api/gyms/${g.id}/classes", who,
+        mapOf("title" to "Yoga", "startsAt" to iso(at), "capacity" to 10, "trainerId" to userId(g.trainer), "repeat" to repeat, "announce" to true),
+    )
+
+    @Test
+    fun `yeni ders duyurusu uyelere bir kez gider, kapatan yalnizca listede gorur`() {
+        val g = gym()
+        val other = gym()
+        val a = student(g, "a")
+        val b = student(g, "b")
+        val outsider = student(other, "c")
+        fun news(who: String) = inbox(who).filter { it["title"].asText().startsWith("Yeni grup dersi") }
+        listOf(a, b).forEach { t.put("/api/me/push-token", it, mapOf("token" to "ExponentPushToken[${it.substringBefore('@')}]")) }
+        assertFalse(t.patch("/api/me", b, mapOf("gymAnnouncements" to false)).body["gymAnnouncements"].asBoolean())
+
+        // İstenmezse duyuru yok.
+        lesson(g, monday(8))
+        assertEquals(0, news(a).size)
+
+        val at = monday(19)
+        val made = announced(g, g.manager, at, mapOf("weekdays" to listOf(4), "until" to at.toLocalDate().plusWeeks(3).toString()))
+        assertEquals(201, made.status, made.body.toString())
+        val item = news(a).single()
+        assertEquals("Yeni grup dersi: Yoga", item["title"].asText())
+        assertTrue(item["body"].asText().contains("her pazartesi ve perşembe 19:00"), item["body"].asText())
+        assertEquals(made.body["id"].asText(), item["classId"].asText())
+        assertTrue(item["sessionId"].isNull)
+        assertEquals(1, news(b).size)
+        assertEquals(listOf(0, 0, 0), listOf(outsider, g.trainer, g.manager).map { news(it).size })
+
+        while (t.notifications.sendPending() > 0) Unit
+        fun pushed(who: String) = t.push.sent.count { it.token == "ExponentPushToken[${who.substringBefore('@')}]" && it.title.startsWith("Yeni grup dersi") }
+        assertEquals(1, pushed(a))
+        assertEquals(0, pushed(b))
+
+        // Tek ders: tarih yazar; perşembe bitişten sonraya kalıyorsa duyuruda geçmez.
+        announced(g, g.trainer, monday(21))
+        assertTrue(news(a).first()["body"].asText().contains("Pazartesi, 21:00"), news(a).first()["body"].asText())
+        announced(g, g.trainer, monday(6), mapOf("weekdays" to listOf(4), "until" to monday(6).toLocalDate().toString()))
+        assertTrue(news(a).first()["body"].asText().contains("her pazartesi 06:00"), news(a).first()["body"].asText())
+    }
+
+    @Test
+    fun `bildirimler gorulene kadar okunmamis kalir ve baskasininkine dokunulmaz`() {
+        val g = gym()
+        val a = student(g, "a")
+        val b = student(g, "b")
+        announced(g, g.trainer, monday(9))
+        val seen = inbox(a).first()
+        assertFalse(seen["read"].asBoolean())
+        announced(g, g.trainer, monday(11))
+        val total = unread(a)
+        assertEquals(204, t.post("/api/me/notifications/read", a, mapOf("until" to seen["createdAt"].asText())).status)
+        assertEquals(1, unread(a))
+        assertEquals(total, unread(b))
+        assertFalse(inbox(a).first()["read"].asBoolean())
+        t.post("/api/me/notifications/read", a, mapOf("until" to inbox(a).first()["createdAt"].asText()))
+        assertEquals(0, unread(a))
+        assertEquals(400, t.post("/api/me/notifications/read", a, emptyMap<String, Any>()).status)
+        assertEquals(400, t.get("/api/me/notifications?profile=baska", a).status)
+        t.clock.now = t.clock.now.plusSeconds(31 * 24 * 3600L)
+        assertEquals(0, inbox(a).size)
+    }
+
+    @Test
+    fun `yonetici ve hoca profilinin bildirimleri ayridir`() {
+        val g = gym()
+        assertEquals(201, weekly(g, monday(17), emptyMap(), who = g.manager, trainerId = userId(g.trainer)).status)
+        // Serinin üretileceği ilk hafta hocanın başka dersi var.
+        val last = upcoming(g, weeks = 20).maxOf { start(it) }
+        lesson(g, last.plusWeeks(1))
+        t.clock.now = t.clock.now.plusSeconds(14 * 24 * 3600L)
+        t.classes.extendSeries()
+        assertTrue(inbox(g.manager, "manager").any { it["title"].asText() == "Grup dersi eklenemedi" })
+        assertFalse(inbox(g.manager, "trainer").any { it["title"].asText() == "Grup dersi eklenemedi" })
+        assertTrue(unread(g.manager, "manager") >= 1)
+        assertTrue(inbox(g.trainer, "trainer").any { it["title"].asText() == "Sana grup dersi eklendi" })
+        assertFalse(inbox(g.trainer, "manager").any { it["title"].asText() == "Sana grup dersi eklendi" })
+    }
 }

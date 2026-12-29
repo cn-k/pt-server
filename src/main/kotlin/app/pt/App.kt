@@ -33,6 +33,7 @@ import app.pt.health.ParqService
 import app.pt.health.SubmitParqRequest
 import app.pt.notifications.NotificationService
 import app.pt.notifications.PushTokenRequest
+import app.pt.notifications.ReadNotificationsRequest
 import app.pt.notifications.UpdateNotificationSettingsRequest
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
@@ -150,6 +151,12 @@ class ApiServer(
 
         app.get("/api/me") { ctx -> ctx.json(ctx.user()) }
         app.patch("/api/me") { ctx -> ctx.json(users.updateMe(ctx.user(), ctx.body<UpdateMeRequest>())) }
+        app.get("/api/me/notifications") { ctx -> ctx.json(notifications.list(ctx.user(), ctx.queryParam("profile"))) }
+        app.get("/api/me/notifications/unread") { ctx -> ctx.json(notifications.unread(ctx.user(), ctx.queryParam("profile"))) }
+        app.post("/api/me/notifications/read") { ctx ->
+            notifications.markRead(ctx.user(), ctx.body<ReadNotificationsRequest>())
+            ctx.status(204)
+        }
         app.get("/api/me/notification-settings") { ctx -> ctx.json(notifications.settings(ctx.user().id)) }
         app.put("/api/me/notification-settings") { ctx ->
             ctx.json(notifications.updateSettings(ctx.user(), ctx.body<UpdateNotificationSettingsRequest>()))

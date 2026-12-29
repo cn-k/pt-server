@@ -44,7 +44,7 @@ class AccountService(
             tx.deleteFrom(RELATIONSHIP_REQUEST_ATTEMPTS).where(RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID.eq(me.id)).execute()
             tx.deleteFrom(INVITES).where(INVITES.TRAINER_ID.eq(me.id)).and(INVITES.USED_AT.isNull).execute()
             tx.deleteFrom(PUSH_TOKENS).where(PUSH_TOKENS.USER_ID.eq(me.id)).execute()
-            tx.deleteFrom(NOTIFICATION_OUTBOX).where(NOTIFICATION_OUTBOX.USER_ID.eq(me.id)).and(NOTIFICATION_OUTBOX.SENT_AT.isNull).execute()
+            tx.deleteFrom(NOTIFICATION_OUTBOX).where(NOTIFICATION_OUTBOX.USER_ID.eq(me.id)).execute()
             tx.update(FEEDBACK).set(FEEDBACK.USER_ID, null as java.util.UUID?).where(FEEDBACK.USER_ID.eq(me.id)).execute()
             tx.update(USERS)
                 .set(USERS.FIREBASE_UID, "deleted-${me.id}")

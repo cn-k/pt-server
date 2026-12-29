@@ -9,6 +9,7 @@ import app.pt.db.generated.Tables.TRAINER_SETTINGS
 import app.pt.db.generated.Tables.USERS
 import app.pt.sessions.SessionRules
 import app.pt.users.User
+import org.jooq.Condition
 import org.jooq.DSLContext
 import org.slf4j.LoggerFactory
 import java.time.Clock
@@ -35,6 +36,23 @@ data class UpdateNotificationSettingsRequest(
     val hoursBefore: Int? = null,
     val lowCreditThreshold: Int? = null,
 )
+
+/** Bildirim listesinin satırı; dokununca açılacak yer en fazla bir kimlikle belirtilir. */
+data class NotificationView(
+    val id: UUID,
+    val title: String,
+    val body: String,
+    val createdAt: OffsetDateTime,
+    val read: Boolean,
+    val sessionId: UUID?,
+    val classId: UUID?,
+    val parqRelationshipId: UUID?,
+)
+
+data class UnreadCount(val count: Int)
+
+/** until: listede görülen en yeni bildirimin zamanı; ondan sonra gelenler okunmamış kalır. */
+data class ReadNotificationsRequest(val until: OffsetDateTime?, val profile: String? = null)
 
 /**
  * Push bildirimleri. Olaylar bildirimi işlem içinde `enqueue` ile kuyruğa yazar; arka plandaki iş (`Jobs`)
@@ -69,6 +87,57 @@ class NotificationService(
         val token = validToken(body.token)
         dsl.deleteFrom(PUSH_TOKENS).where(PUSH_TOKENS.TOKEN.eq(token)).and(PUSH_TOKENS.USER_ID.eq(me.id)).execute()
     }
+
+    /**
+     * Son 30 günün bildirimleri, en yeni üstte. `profile` ("manager" / "trainer") yönetici hesabının iki profilini ayırır;
+     * verilmezse hepsi.
+     */
+    fun list(me: User, profile: String?): List<NotificationView> {
+        val rows = dsl.selectFrom(NOTIFICATION_OUTBOX)
+            .where(listed(me, profile))
+            .orderBy(NOTIFICATION_OUTBOX.CREATED_AT.desc(), NOTIFICATION_OUTBOX.ID)
+            .limit(LIST_LIMIT)
+            .fetch()
+        val classIds = classIdsAmong(rows.mapNotNull { it.sessionId })
+        return rows.map {
+            NotificationView(
+                id = it.id, title = it.title, body = it.body, createdAt = it.createdAt, read = it.readAt != null,
+                sessionId = it.sessionId?.takeIf { id -> id !in classIds },
+                classId = it.sessionId?.takeIf { id -> id in classIds },
+                parqRelationshipId = it.relationshipId,
+            )
+        }
+    }
+
+    fun unread(me: User, profile: String?) =
+        UnreadCount(dsl.fetchCount(NOTIFICATION_OUTBOX, listed(me, profile).and(NOTIFICATION_OUTBOX.READ_AT.isNull)))
+
+    fun markRead(me: User, body: ReadNotificationsRequest) {
+        val until = body.until ?: throw badRequest("invalid_until", "Zaman gerekli")
+        dsl.update(NOTIFICATION_OUTBOX)
+            .set(NOTIFICATION_OUTBOX.READ_AT, OffsetDateTime.now(clock))
+            .where(listed(me, body.profile))
+            .and(NOTIFICATION_OUTBOX.READ_AT.isNull)
+            .and(NOTIFICATION_OUTBOX.CREATED_AT.le(until))
+            .execute()
+    }
+
+    private fun listed(me: User, profile: String?): Condition {
+        val mine = NOTIFICATION_OUTBOX.USER_ID.eq(me.id)
+            .and(NOTIFICATION_OUTBOX.CREATED_AT.gt(OffsetDateTime.now(clock).minusDays(LIST_DAYS)))
+        return when (profile) {
+            null -> mine
+            "manager" -> mine.and(NOTIFICATION_OUTBOX.FOR_MANAGER.isTrue)
+            "trainer" -> mine.and(NOTIFICATION_OUTBOX.FOR_MANAGER.isFalse)
+            else -> throw badRequest("invalid_profile", "Profil 'manager' veya 'trainer' olmalı")
+        }
+    }
+
+    /** Açık ders kendi ekranında açılır. */
+    private fun classIdsAmong(sessionIds: Collection<UUID>): Set<UUID> =
+        dsl.select(SESSIONS.ID).from(SESSIONS)
+            .where(SESSIONS.ID.`in`(sessionIds.distinct())).and(SESSIONS.CAPACITY.isNotNull)
+            .fetchSet(SESSIONS.ID).filterNotNull().toSet()
 
     fun settings(trainerId: UUID, tx: DSLContext = dsl): NotificationSettings = settingsOf(tx, trainerId)
 
@@ -151,10 +220,7 @@ class NotificationService(
         val tokens = dsl.selectFrom(PUSH_TOKENS)
             .where(PUSH_TOKENS.USER_ID.`in`(pending.map { it.userId }.distinct()))
             .fetchGroups(PUSH_TOKENS.USER_ID, PUSH_TOKENS.TOKEN)
-        // Açık ders kendi ekranında açılır.
-        val classIds = dsl.select(SESSIONS.ID).from(SESSIONS)
-            .where(SESSIONS.ID.`in`(pending.mapNotNull { it.sessionId }.distinct())).and(SESSIONS.CAPACITY.isNotNull)
-            .fetchSet(SESSIONS.ID)
+        val classIds = classIdsAmong(pending.mapNotNull { it.sessionId })
         val messages = pending.flatMap { n ->
             val data = buildMap {
                 n.sessionId?.let { put(if (it in classIds) "classId" else "sessionId", it.toString()) }
@@ -193,6 +259,8 @@ class NotificationService(
 
     companion object {
         private const val MAX_ATTEMPTS = 5
+        private const val LIST_DAYS = 30L
+        private const val LIST_LIMIT = 100
         private const val LOOKAHEAD_HOURS = 48L
         private val REMINDER_MODES = setOf("evening", "hours", "off")
         val DEFAULT_SETTINGS = NotificationSettings(reminderMode = "evening", eveningHour = 22, hoursBefore = 2, lowCreditThreshold = 1)
@@ -234,7 +302,10 @@ class NotificationService(
             }
         }
 
-        /** Bildirimi kuyruğa yazar; çağıranın işlemi içinde çalışır. */
+        /**
+         * Bildirimi kuyruğa yazar; çağıranın işlemi içinde çalışır. `push` false ise yalnızca uygulamadaki listede görünür.
+         * `forManager`: yönetici hesabında yönetici profilinin bildirimi.
+         */
         fun enqueue(
             tx: DSLContext,
             userId: UUID,
@@ -242,6 +313,8 @@ class NotificationService(
             body: String,
             sessionId: UUID? = null,
             relationshipId: UUID? = null,
+            push: Boolean = true,
+            forManager: Boolean = false,
         ) {
             tx.insertInto(NOTIFICATION_OUTBOX)
                 .set(NOTIFICATION_OUTBOX.ID, UUID.randomUUID())
@@ -250,6 +323,8 @@ class NotificationService(
                 .set(NOTIFICATION_OUTBOX.BODY, body.take(500))
                 .set(NOTIFICATION_OUTBOX.SESSION_ID, sessionId)
                 .set(NOTIFICATION_OUTBOX.RELATIONSHIP_ID, relationshipId)
+                .set(NOTIFICATION_OUTBOX.SENT_AT, if (push) null else OffsetDateTime.now())
+                .set(NOTIFICATION_OUTBOX.FOR_MANAGER, forManager)
                 .execute()
         }
 
