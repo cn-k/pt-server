@@ -124,6 +124,17 @@ Kotlin 2.4, JDK 21, Javalin 7, jOOQ 3.21 (DDLDatabase ile Flyway SQL'den kod ür
 - Migrasyon değişince `./gradlew jooqCodegen` (derleme zaten tetikler).
 - Her yeni davranışa `src/test` altında API testi ekleyin (gerçek PostgreSQL ile, HTTP üzerinden). Testlerde zaman `MutableClock` ile ilerletilir.
 
+## Geriye uyumluluk (her API ve şema değişikliğinde)
+
+Tek sunucu ve tek adres var; telefonlardaki eski uygulama sürümleri de yeni sunucuyla konuşur ve ne zaman güncelleneceği bilinmez. Sunucu onları bozmamalı.
+
+- Ekle, değiştirme: yeni yanıt alanı, isteğe bağlı istek alanı ve yeni endpoint güvenli. Alan silmek ya da adını/tipini değiştirmek, yeni zorunlu alan, endpoint kaldırmak ya da anlamını değiştirmek, eski uygulamanın tanımadığı yeni bir durum değeri döndürmek ve eskiden geçen bir isteği reddeden yeni kural eski sürümü bozar.
+- Kırıcı değişiklik üç adımda yapılır (expand and contract): yenisini eskisinin yanına ekle, uygulamayı yenisine geçir, eski sürüm kalmayınca eskisini sil. Veritabanı geçişlerinde de aynısı.
+- Sıra: önce sunucu, sonra uygulama. Yeni uygulama eski sunucuyla karşılaşmamalı.
+- Zorunlu güncelleme son çaredir: `MIN_APP_VERSION`'dan eski sürümler 426 alır (`X-App-Version` göndermeyen çok eski derlemeler engellenmez).
+- Birleştirmeden önce `pt-mobile` `main`'deki uygulama yeni sunucuya karşı denenir (`main`'deki Maestro testleri, yerelde).
+- Yeni geçiş dosyası varsa canlı yedeğin geçici bir kopyasında da denenir (canlıya dokunmadan).
+
 ## Komutlar
 
 ```bash
