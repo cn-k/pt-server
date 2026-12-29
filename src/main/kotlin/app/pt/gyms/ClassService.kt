@@ -473,10 +473,13 @@ class ClassService(
         }
     }
 
-    private fun teaches(tx: DSLContext, gymId: UUID, trainerId: UUID): Boolean = tx.fetchExists(
-        GYM_MEMBERS,
-        GYM_MEMBERS.GYM_ID.eq(gymId).and(GYM_MEMBERS.USER_ID.eq(trainerId)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER)),
-    )
+    /** Şube açık ve kişi hocası mı; şube satırı kilitlenir ki ders eklenirken şube kapanmasın. */
+    private fun teaches(tx: DSLContext, gymId: UUID, trainerId: UUID): Boolean =
+        tx.select(GYMS.ID).from(GYMS).where(GYMS.ID.eq(gymId)).and(GYMS.CLOSED_AT.isNull).forShare().fetch().isNotEmpty &&
+            tx.fetchExists(
+                GYM_MEMBERS,
+                GYM_MEMBERS.GYM_ID.eq(gymId).and(GYM_MEMBERS.USER_ID.eq(trainerId)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER)),
+            )
 
     private fun requireTeaches(tx: DSLContext, gymId: UUID, trainerId: UUID) {
         if (!teaches(tx, gymId, trainerId)) throw badRequest("invalid_trainer", "Dersi verecek kişi bu salonun hocası olmalı")
@@ -787,7 +790,7 @@ class ClassService(
         const val MAX_DESCRIPTION = 1000
         const val MAX_CAPACITY = 100
         private const val CREDIT_INCLUDED = "included"
-        private const val SERIES_ACTIVE = "active"
+        internal const val SERIES_ACTIVE = "active"
         private val HOUR = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
         private val WEEKDAY_NAMES = listOf("pazartesi", "salı", "çarşamba", "perşembe", "cuma", "cumartesi", "pazar")
 
@@ -796,6 +799,6 @@ class ClassService(
             val names = days.sorted().map { WEEKDAY_NAMES[it - 1] }
             return if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " ve " + names.last()
         }
-        private const val SERIES_ENDED = "ended"
+        internal const val SERIES_ENDED = "ended"
     }
 }

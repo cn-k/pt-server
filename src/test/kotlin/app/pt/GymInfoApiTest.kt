@@ -3,6 +3,7 @@ package app.pt
 import app.pt.db.generated.Tables.GYMS
 import app.pt.db.generated.Tables.GYM_MEMBERS
 import app.pt.db.generated.Tables.ORGANIZATIONS
+import app.pt.db.generated.Tables.ORGANIZATION_ADMINS
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -37,6 +38,8 @@ class GymInfoApiTest {
         t.database.dsl.insertInto(GYMS).set(GYMS.ID, id).set(GYMS.ORGANIZATION_ID, orgId).set(GYMS.NAME, "Merkez").execute()
         t.database.dsl.insertInto(GYM_MEMBERS).set(GYM_MEMBERS.GYM_ID, id)
             .set(GYM_MEMBERS.USER_ID, UUID.fromString(userId(manager))).set(GYM_MEMBERS.ROLE, "manager").execute()
+        t.database.dsl.insertInto(ORGANIZATION_ADMINS).set(ORGANIZATION_ADMINS.ORGANIZATION_ID, orgId)
+            .set(ORGANIZATION_ADMINS.USER_ID, UUID.fromString(userId(manager))).execute()
         return "$id"
     }
 

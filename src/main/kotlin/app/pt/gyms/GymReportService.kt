@@ -20,8 +20,8 @@ import java.util.UUID
 /** Ay kartı. collected: salonun o ay aldığı ödemeler, lessons: yapılan birebir, ortak ve grup dersleri. */
 data class ReportMonth(val month: String, val collected: BigDecimal, val lessons: Int)
 
-/** student: salonda kaydı kalmamış eski üyede null. gymId: üyenin sayfasının açılacağı şube. */
-data class ReportPerson(val student: UserRef?, val gymId: UUID, val trainer: String, val amount: BigDecimal?)
+/** student: salonda kaydı kalmamış eski üyede null. gymId: üyenin sayfasının açılacağı şube; şube kapalıysa null. */
+data class ReportPerson(val student: UserRef?, val gymId: UUID?, val trainer: String, val amount: BigDecimal?)
 
 /** Salonun sattığı paketler; hocaların girdiği paketler ayrı durur ve toplama katılmaz. */
 data class ReportMoney(
@@ -98,6 +98,7 @@ class GymReportService(
 
     fun report(me: User, gymId: UUID?, month: String?): ReportView {
         val ids = managed(me, gymId)
+        val open = gyms.rolesByGym(me.id).keys
         val current = YearMonth.now(clock.withZone(zone))
         val ym = parseMonth(month) ?: current
         val packages = credits.gymPackages(ids)
@@ -109,7 +110,7 @@ class GymReportService(
         val memberOf = members.map { it.value1() to it.value2() }.toSet()
         fun person(p: GymPackage, amount: BigDecimal? = null) = ReportPerson(
             student = p.student.takeIf { p.view.open || (p.student.id to p.gymId) in memberOf },
-            gymId = p.gymId,
+            gymId = p.gymId.takeIf { it in open },
             trainer = p.trainer.displayName,
             amount = amount,
         )
@@ -133,7 +134,7 @@ class GymReportService(
         val counts = schedule.countsByTrainer(ids, ym)
         val use = credits.creditUse(ids, ym)
         val homes = dsl.select(GYM_MEMBERS.USER_ID, GYM_MEMBERS.GYM_ID).from(GYM_MEMBERS)
-            .where(GYM_MEMBERS.GYM_ID.`in`(ids)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER))
+            .where(GYM_MEMBERS.GYM_ID.`in`(ids intersect open)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER))
             .orderBy(GYM_MEMBERS.CREATED_AT, GYM_MEMBERS.GYM_ID)
             .fetch().groupBy({ it.value1() }, { it.value2() })
         val trainerIds = homes.keys + counts.keys + (collected + ended).map { it.trainer.id }
@@ -171,7 +172,7 @@ class GymReportService(
                 attending = schedule.attendingStudents(ids, ym),
             ),
             trainers = trainers,
-            today = if (ym != current) null else today(packages, members.map { it.value1() }.toSet().size),
+            today = if (ym != current) null else today(packages, members.filter { it.value2() in open }.map { it.value1() }.toSet().size),
         )
     }
 
@@ -184,8 +185,9 @@ class GymReportService(
         return ReportToday(members, usable.size, usable.sumOf { it.view.remaining + it.view.reserved }, low)
     }
 
+    /** Kapalı şubeler dahil: geçmiş ayların sayıları şube kapanınca değişmez. */
     private fun managed(me: User, gymId: UUID?): Set<UUID> {
-        val all = gyms.rolesByGym(me.id).filterValues { GymRole.MANAGER in it }.keys
+        val all = gyms.rolesByGym(me.id, includeClosed = true).filterValues { GymRole.MANAGER in it }.keys
         if (all.isEmpty() || (gymId != null && gymId !in all)) throw notFound("Salon bulunamadı")
         return if (gymId == null) all else setOf(gymId)
     }

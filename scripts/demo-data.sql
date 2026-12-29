@@ -31,6 +31,8 @@ BEGIN
 
     INSERT INTO gyms (id, organization_id, name) VALUES (gym, org_id, 'Moda (örnek)');
     INSERT INTO gym_members (gym_id, user_id, role) VALUES (gym, manager, 'manager');
+    INSERT INTO gym_members (gym_id, user_id, role)
+    SELECT gym, a.user_id, 'manager' FROM organization_admins a WHERE a.organization_id = org_id ON CONFLICT DO NOTHING;
 
     FOR i IN 1..array_length(trainer_names, 1) LOOP
         u := gen_random_uuid(); trainers := trainers || u;

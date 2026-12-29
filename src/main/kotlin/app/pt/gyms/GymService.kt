@@ -10,6 +10,7 @@ import app.pt.db.generated.Tables.GYM_INVITE_BRANCHES
 import app.pt.db.generated.Tables.GYM_MEMBERS
 import app.pt.db.generated.Tables.GYM_STUDENTS
 import app.pt.db.generated.Tables.ORGANIZATIONS
+import app.pt.db.generated.Tables.ORGANIZATION_ADMINS
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
@@ -22,6 +23,7 @@ import app.pt.users.UserRef
 import app.pt.users.parsePhone
 import app.pt.users.requireCanInvite
 import org.jooq.DSLContext
+import org.jooq.impl.DSL
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Duration
@@ -33,9 +35,12 @@ object GymRole {
     const val MANAGER = "manager"
     const val TRAINER = "trainer"
     const val STUDENT = "student"
+
+    /** Yalnızca davet kodunda: kurum yöneticisi (`organization_admins`). Şubedeki rolü yine [MANAGER]'dır. */
+    const val ADMIN = "admin"
 }
 
-/** roles: bu kişinin şubedeki rolleri (manager, trainer, student); birden fazla olabilir. */
+/** roles: bu kişinin şubedeki rolleri (manager, trainer, student); birden fazla olabilir. admin: kurumun yöneticisi mi. */
 data class GymView(
     val id: UUID,
     val name: String,
@@ -43,6 +48,7 @@ data class GymView(
     val roles: List<String>,
     val address: String?,
     val phone: String?,
+    val admin: Boolean,
 )
 
 /**
@@ -96,7 +102,8 @@ data class LeaveGymRequest(val role: String?)
 
 /**
  * Salon (şube) üyeliği. Kurumu, ilk şubeyi ve yöneticiyi platform sahibi oluşturur (scripts/create-gym.sql);
- * yönetici sonraki şubeleri kendisi açar ([create]).
+ * kurum yöneticisi sonraki şubeleri kendisi açar ([create]). Kapalı şube (`closed_at`) [rolesByGym] ile her yerden kalkar,
+ * yalnızca raporlar görür; yöneticiler ve şube kapatma [GymManagerService]'te.
  * Yönetici hocayı tek kullanımlık kodla bir ya da birden fazla şubesine ekler, öğrenci şubenin ortak koduyla üye olur.
  * Hoca ve öğrencisi aynı şubedeyse çalışmaları yöneticiye görünür olur ([GymLinks]).
  */
@@ -106,11 +113,15 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
     fun list(me: User): List<GymView> {
         val roles = rolesByGym(me.id)
         if (roles.isEmpty()) return emptyList()
-        return dsl.select(GYMS.ID, GYMS.NAME, ORGANIZATIONS.NAME, GYMS.ADDRESS, GYMS.PHONE).from(GYMS)
+        val organizations = dsl.select(ORGANIZATION_ADMINS.ORGANIZATION_ID).from(ORGANIZATION_ADMINS)
+            .where(ORGANIZATION_ADMINS.USER_ID.eq(me.id)).fetchSet(ORGANIZATION_ADMINS.ORGANIZATION_ID)
+        return dsl.select(GYMS.ID, GYMS.NAME, ORGANIZATIONS.NAME, GYMS.ADDRESS, GYMS.PHONE, GYMS.ORGANIZATION_ID).from(GYMS)
             .leftJoin(ORGANIZATIONS).on(ORGANIZATIONS.ID.eq(GYMS.ORGANIZATION_ID))
             .where(GYMS.ID.`in`(roles.keys))
             .orderBy(GYMS.NAME)
-            .fetch { GymView(it.value1(), it.value2(), it.value3(), roles.getValue(it.value1()), it.value4(), it.value5()) }
+            .fetch {
+                GymView(it.value1(), it.value2(), it.value3(), roles.getValue(it.value1()), it.value4(), it.value5(), it.value6() in organizations)
+            }
     }
 
     fun detail(me: User, gymId: UUID): GymDetail {
@@ -139,21 +150,18 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         )
     }
 
-    /** Yönetici, yönettiği bir şubeyle aynı kuruma yeni şube açar ve onun yöneticisi olur; paket ayarı o şubeden gelir. */
+    /** Kurum yöneticisi yeni şube açar; kurumun bütün yöneticileri onu da yönetir, paket ayarı `fromGymId` şubesinden gelir. */
     fun create(me: User, body: CreateGymRequest): GymView {
         val from = body.fromGymId ?: throw badRequest("invalid_body", "fromGymId gerekli")
-        requireManager(me, from)
+        val organizationId = requireAdmin(me, from)
         requireCanInvite(me)
         val info = gymInfo(body.name, body.address, body.phone)
         val id = UUID.randomUUID()
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             val source = tx.selectFrom(GYMS).where(GYMS.ID.eq(from)).fetchSingle()
-            val organizationId = source.organizationId ?: throw conflict("no_organization", "Bu salonun kurumu yok, yeni şube açılamaz")
             requireFreeName(tx, organizationId, info.name, except = null)
-            if (tx.fetchCount(GYMS, GYMS.ORGANIZATION_ID.eq(organizationId)) >= MAX_BRANCHES) {
-                throw conflict("too_many_branches", "Bir kurumda en fazla $MAX_BRANCHES şube olabilir")
-            }
+            requireRoomForBranch(tx, organizationId)
             tx.insertInto(GYMS)
                 .set(GYMS.ID, id)
                 .set(GYMS.ORGANIZATION_ID, organizationId)
@@ -162,11 +170,9 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
                 .set(GYMS.PHONE, info.phone)
                 .set(GYMS.PACKAGES_BY, source.packagesBy)
                 .execute()
-            tx.insertInto(GYM_MEMBERS)
-                .set(GYM_MEMBERS.GYM_ID, id)
-                .set(GYM_MEMBERS.USER_ID, me.id)
-                .set(GYM_MEMBERS.ROLE, GymRole.MANAGER)
-                .execute()
+            tx.select(ORGANIZATION_ADMINS.USER_ID).from(ORGANIZATION_ADMINS)
+                .where(ORGANIZATION_ADMINS.ORGANIZATION_ID.eq(organizationId))
+                .fetch(ORGANIZATION_ADMINS.USER_ID).forEach { insertManager(tx, id, it!!) }
         }
         return requireMember(me, id)
     }
@@ -203,9 +209,9 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
     private fun requireFreeName(tx: DSLContext, organizationId: UUID, name: String, except: UUID?) {
         tx.select(ORGANIZATIONS.ID).from(ORGANIZATIONS).where(ORGANIZATIONS.ID.eq(organizationId)).forUpdate().fetch()
         val key = name.lowercase(TURKISH)
-        val taken = tx.select(GYMS.ID, GYMS.NAME).from(GYMS).where(GYMS.ORGANIZATION_ID.eq(organizationId)).fetch()
-            .any { it.value1() != except && it.value2().trim().lowercase(TURKISH) == key }
-        if (taken) throw conflict("name_taken", "Bu adla bir şubeniz zaten var")
+        val taken = tx.select(GYMS.ID, GYMS.NAME, GYMS.CLOSED_AT).from(GYMS).where(GYMS.ORGANIZATION_ID.eq(organizationId)).fetch()
+            .firstOrNull { it.value1() != except && it.value2().trim().lowercase(TURKISH) == key } ?: return
+        throw conflict("name_taken", if (taken.value3() == null) "Bu adla bir şubeniz zaten var" else "Bu adla kapalı bir şubeniz var, onu geri açabilirsiniz")
     }
 
     private fun trainerContacts(gymId: UUID): Map<UUID, ContactView> =
@@ -256,12 +262,17 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         if (!managedBranches(me, gymId).map { it.id }.containsAll(others)) {
             throw badRequest("invalid_branch", "Sadece yönettiğiniz şubelere hoca davet edebilirsiniz")
         }
-        val expiresAt = now().plus(TRAINER_INVITE_VALIDITY)
+        return staffInvite(me, listOf(gymId) + others, GymRole.TRAINER)
+    }
+
+    /** Hoca ve yönetici kodu; `gymIds`in ilki davetin ana şubesi. Yetkiyi çağıran kontrol eder. */
+    fun staffInvite(me: User, gymIds: List<UUID>, role: String): GymInviteView {
+        val expiresAt = now().plus(STAFF_INVITE_VALIDITY)
         val code = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
-            val code = insertCode(tx, me, gymId, GymRole.TRAINER, expiresAt)
+            val code = insertCode(tx, me, gymIds.first(), role, expiresAt)
             val inviteId = tx.select(GYM_INVITES.ID).from(GYM_INVITES).where(GYM_INVITES.CODE.eq(code)).fetchSingle(GYM_INVITES.ID)
-            others.forEach {
+            gymIds.drop(1).forEach {
                 tx.insertInto(GYM_INVITE_BRANCHES)
                     .set(GYM_INVITE_BRANCHES.INVITE_ID, inviteId)
                     .set(GYM_INVITE_BRANCHES.GYM_ID, it)
@@ -322,10 +333,17 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
                 ?: throw notFound("Salon kodu bulunamadı")
             if (invite.usedAt != null) throw conflict("invite_used", "Bu kod zaten kullanılmış")
             if (invite.expiresAt?.isBefore(now()) == true) throw conflict("invite_expired", "Bu kodun süresi dolmuş")
+            val branches = openGyms(
+                tx,
+                tx.select(GYM_INVITE_BRANCHES.GYM_ID).from(GYM_INVITE_BRANCHES)
+                    .where(GYM_INVITE_BRANCHES.INVITE_ID.eq(invite.id)).fetch(GYM_INVITE_BRANCHES.GYM_ID) + invite.gymId,
+            )
+            // Kurum yöneticisi kodu şubeye değil kuruma aittir.
+            if (branches.isEmpty() && invite.role != GymRole.ADMIN) throw conflict("gym_closed", "Bu şube kapalı")
             val added = if (invite.role == GymRole.TRAINER) {
-                val branches = tx.select(GYM_INVITE_BRANCHES.GYM_ID).from(GYM_INVITE_BRANCHES)
-                    .where(GYM_INVITE_BRANCHES.INVITE_ID.eq(invite.id)).fetch(GYM_INVITE_BRANCHES.GYM_ID)
-                (branches + invite.gymId).filter { insertTrainer(tx, it, me.id) }
+                branches.filter { insertTrainer(tx, it, me.id) }
+            } else if (invite.role != GymRole.STUDENT) {
+                joinAsManager(tx, me, invite.role, invite.gymId, branches)
             } else {
                 GymLinks.requireCanBeStudent(tx, me.id)
                 val inserted = tx.insertInto(GYM_STUDENTS)
@@ -335,7 +353,7 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
                 if (inserted == 1) listOf(invite.gymId) else emptyList()
             }
             if (added.isEmpty()) throw conflict("already_member", "Bu salona zaten bağlısınız")
-            if (invite.role == GymRole.TRAINER) {
+            if (invite.role != GymRole.STUDENT) {
                 tx.update(GYM_INVITES)
                     .set(GYM_INVITES.USED_BY, me.id)
                     .set(GYM_INVITES.USED_AT, now())
@@ -345,11 +363,33 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
             val saved = tx.select(USERS.PHONE).from(USERS).where(USERS.ID.eq(me.id)).forUpdate().fetchSingle(USERS.PHONE)
             if (phone == null && saved == null) throw badRequest("phone_required", "Salona bağlanmak için telefon numaranızı girin")
             if (phone != null) tx.update(USERS).set(USERS.PHONE, phone).where(USERS.ID.eq(me.id)).execute()
+            if (invite.role == GymRole.MANAGER || invite.role == GymRole.ADMIN) {
+                val what = if (invite.role == GymRole.ADMIN) "Kurum yöneticisi" else "Şube yöneticisi"
+                NotificationService.enqueue(
+                    tx, invite.createdBy, "${NotificationService.nameOf(tx, me.id)} yönetici oldu", "$what olarak eklendi", forManager = true,
+                )
+            }
             GymLinks.linkUser(tx, me.id, now())
             added
         }
         return list(me).filter { it.id in joined }
     }
+
+    /** Yeni yönettiği şubeler; zaten bu yetkisi varsa boş. */
+    private fun joinAsManager(tx: DSLContext, me: User, role: String, gymId: UUID, branches: List<UUID>): List<UUID> {
+        val isStudent = tx.fetchExists(GYM_STUDENTS, GYM_STUDENTS.STUDENT_ID.eq(me.id)) ||
+            tx.fetchExists(RELATIONSHIPS, RELATIONSHIPS.STUDENT_ID.eq(me.id).and(RELATIONSHIPS.STATUS.`in`("pending", "active")))
+        if (isStudent) {
+            throw conflict("student_cannot_be_manager", "Bu hesap öğrenci olarak kullanılıyor. Yönetici olmak için ayrı bir e-postayla hesap açın.")
+        }
+        if (role == GymRole.MANAGER) return branches.filter { insertManager(tx, it, me.id) }
+        val organizationId = tx.select(GYMS.ORGANIZATION_ID).from(GYMS).where(GYMS.ID.eq(gymId)).fetchSingle(GYMS.ORGANIZATION_ID)!!
+        if (isAdmin(tx, organizationId, me.id)) return emptyList()
+        return makeAdmin(tx, organizationId, me.id)
+    }
+
+    private fun openGyms(tx: DSLContext, ids: Collection<UUID>): List<UUID> =
+        tx.select(GYMS.ID).from(GYMS).where(GYMS.ID.`in`(ids)).and(GYMS.CLOSED_AT.isNull).fetch(GYMS.ID).filterNotNull()
 
     /**
      * Yöneticinin "Ders de veriyorum" seçimi: kendisini kodsuz, seçtiği şubelerinin hocası yapar. Kapatınca hiçbir salonda
@@ -360,7 +400,8 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             GymLinks.lock(tx)
-            val roles = rolesByGym(me.id, tx)
+            // Kapatırken kapalı şubedeki hocalık da kalkar, şube geri açılınca dönmesin.
+            val roles = rolesByGym(me.id, tx, includeClosed = !teaching)
             val managed = roles.filterValues { GymRole.MANAGER in it }.keys
             if (managed.isEmpty()) throw forbidden("Bunu sadece salon yöneticisi seçebilir")
             val current = roles.filterValues { GymRole.TRAINER in it }.keys
@@ -409,10 +450,11 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
             .and(SESSIONS.STATUS.eq(SessionStatus.SCHEDULED)).and(SESSIONS.STARTS_AT.gt(now()))
             .fetch(SESSIONS.ID)
         led.forEach { cancelClass(tx, it, userId, reason = null) }
+        tx.deleteFrom(ORGANIZATION_ADMINS).where(ORGANIZATION_ADMINS.USER_ID.eq(userId)).execute()
         tx.deleteFrom(GYM_MEMBERS).where(GYM_MEMBERS.USER_ID.eq(userId)).execute()
         tx.deleteFrom(GYM_STUDENTS).where(GYM_STUDENTS.STUDENT_ID.eq(userId)).execute()
         tx.deleteFrom(GYM_INVITES).where(GYM_INVITES.CREATED_BY.eq(userId))
-            .and(GYM_INVITES.ROLE.eq(GymRole.TRAINER)).and(GYM_INVITES.USED_AT.isNull).execute()
+            .and(GYM_INVITES.ROLE.ne(GymRole.STUDENT)).and(GYM_INVITES.USED_AT.isNull).execute()
     }
 
     /** Dersi iptal eder, katılanlara (ve iptal eden başkasıysa hocaya) haber verir. Çağıran yetkiyi kontrol etmiş olmalı. */
@@ -464,11 +506,15 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         return gym
     }
 
-    fun rolesByGym(userId: UUID, tx: DSLContext = dsl): Map<UUID, List<String>> {
+    /** Kapalı şubeler yalnızca `includeClosed` ile gelir (raporlar, geri açma). */
+    fun rolesByGym(userId: UUID, tx: DSLContext = dsl, includeClosed: Boolean = false): Map<UUID, List<String>> {
+        val visible = if (includeClosed) DSL.noCondition() else GYMS.CLOSED_AT.isNull
         val staff = tx.select(GYM_MEMBERS.GYM_ID, GYM_MEMBERS.ROLE).from(GYM_MEMBERS)
-            .where(GYM_MEMBERS.USER_ID.eq(userId)).orderBy(GYM_MEMBERS.ROLE).fetch { it.value1() to it.value2() }
+            .join(GYMS).on(GYMS.ID.eq(GYM_MEMBERS.GYM_ID))
+            .where(GYM_MEMBERS.USER_ID.eq(userId)).and(visible).orderBy(GYM_MEMBERS.ROLE).fetch { it.value1() to it.value2() }
         val student = tx.select(GYM_STUDENTS.GYM_ID).from(GYM_STUDENTS)
-            .where(GYM_STUDENTS.STUDENT_ID.eq(userId)).fetch { it.value1() to GymRole.STUDENT }
+            .join(GYMS).on(GYMS.ID.eq(GYM_STUDENTS.GYM_ID))
+            .where(GYM_STUDENTS.STUDENT_ID.eq(userId)).and(visible).fetch { it.value1() to GymRole.STUDENT }
         return (staff + student).groupBy({ it.first }, { it.second })
     }
 
@@ -481,12 +527,12 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
             .orderBy(USERS.DISPLAY_NAME)
             .fetch { UserRef(it.value1(), it.value2()) }
 
-    /** Aynı kurumda bu kişinin yönettiği şubeler, `gymId` dahil. */
+    /** Aynı kurumda bu kişinin yönettiği açık şubeler, `gymId` dahil. */
     private fun managedBranches(me: User, gymId: UUID): List<GymRef> {
         val organizationId = dsl.select(GYMS.ORGANIZATION_ID).from(GYMS).where(GYMS.ID.eq(gymId)).fetchOne(GYMS.ORGANIZATION_ID)
         return dsl.select(GYMS.ID, GYMS.NAME).from(GYMS)
             .join(GYM_MEMBERS).on(GYM_MEMBERS.GYM_ID.eq(GYMS.ID))
-            .where(GYM_MEMBERS.USER_ID.eq(me.id)).and(GYM_MEMBERS.ROLE.eq(GymRole.MANAGER))
+            .where(GYM_MEMBERS.USER_ID.eq(me.id)).and(GYM_MEMBERS.ROLE.eq(GymRole.MANAGER)).and(GYMS.CLOSED_AT.isNull)
             .and(if (organizationId == null) GYMS.ID.eq(gymId) else GYMS.ORGANIZATION_ID.eq(organizationId))
             .orderBy(GYMS.NAME)
             .fetch { GymRef(it.value1(), it.value2()) }
@@ -501,6 +547,14 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
 
     private fun requireManager(me: User, gymId: UUID) {
         if (GymRole.MANAGER !in requireMember(me, gymId).roles) throw forbidden("Bunu sadece salon yöneticisi yapabilir")
+    }
+
+    /** Şubenin kurumunun yöneticisi değilse 403; kurumun kimliğini döndürür. */
+    fun requireAdmin(me: User, gymId: UUID, includeClosed: Boolean = false): UUID {
+        if (gymId !in rolesByGym(me.id, includeClosed = includeClosed)) throw notFound("Salon bulunamadı")
+        val organizationId = dsl.select(GYMS.ORGANIZATION_ID).from(GYMS).where(GYMS.ID.eq(gymId)).fetchSingle(GYMS.ORGANIZATION_ID)
+        if (organizationId == null || !isAdmin(dsl, organizationId, me.id)) throw forbidden(GymManagerService.ADMIN_ONLY)
+        return organizationId
     }
 
     private fun removeRole(gymId: UUID, userId: UUID, role: String) = dsl.transaction { cfg ->
@@ -537,7 +591,7 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
 
     /** Kişinin gelecek açık derslerdeki yerini boşaltır; `gymId` null ise tüm salonlarda. */
     private fun leaveClasses(tx: DSLContext, userId: UUID, gymId: UUID?) {
-        val classes = org.jooq.impl.DSL.select(SESSIONS.ID).from(SESSIONS)
+        val classes = DSL.select(SESSIONS.ID).from(SESSIONS)
             .where(SESSIONS.CAPACITY.isNotNull)
             .and(SESSIONS.STATUS.eq(SessionStatus.SCHEDULED))
             .and(SESSIONS.STARTS_AT.gt(now()))
@@ -577,6 +631,49 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         private const val ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
         private const val MAX_BRANCHES = 50
         private val TURKISH = Locale.of("tr")
-        private val TRAINER_INVITE_VALIDITY: Duration = Duration.ofDays(7)
+        private val STAFF_INVITE_VALIDITY: Duration = Duration.ofDays(7)
+
+        fun isAdmin(tx: DSLContext, organizationId: UUID, userId: UUID): Boolean = tx.fetchExists(
+            ORGANIZATION_ADMINS,
+            ORGANIZATION_ADMINS.ORGANIZATION_ID.eq(organizationId).and(ORGANIZATION_ADMINS.USER_ID.eq(userId)),
+        )
+
+        fun insertManager(tx: DSLContext, gymId: UUID, userId: UUID): Boolean =
+            tx.insertInto(GYM_MEMBERS)
+                .set(GYM_MEMBERS.GYM_ID, gymId)
+                .set(GYM_MEMBERS.USER_ID, userId)
+                .set(GYM_MEMBERS.ROLE, GymRole.MANAGER)
+                .onConflictDoNothing().execute() == 1
+
+        /** Kurumun kapalılar dahil bütün şubelerinin yöneticisi yapar, şubeleri döndürür. Yeni şube açmayla sıraya girer. */
+        fun makeAdmin(tx: DSLContext, organizationId: UUID, userId: UUID): List<UUID> {
+            tx.select(ORGANIZATIONS.ID).from(ORGANIZATIONS).where(ORGANIZATIONS.ID.eq(organizationId)).forUpdate().fetch()
+            tx.insertInto(ORGANIZATION_ADMINS)
+                .set(ORGANIZATION_ADMINS.ORGANIZATION_ID, organizationId)
+                .set(ORGANIZATION_ADMINS.USER_ID, userId)
+                .onConflictDoNothing().execute()
+            val ids = tx.select(GYMS.ID).from(GYMS).where(GYMS.ORGANIZATION_ID.eq(organizationId)).fetch(GYMS.ID).filterNotNull()
+            ids.forEach { insertManager(tx, it, userId) }
+            return ids
+        }
+
+        fun requireRoomForBranch(tx: DSLContext, organizationId: UUID) {
+            if (tx.fetchCount(GYMS, GYMS.ORGANIZATION_ID.eq(organizationId).and(GYMS.CLOSED_AT.isNull)) >= MAX_BRANCHES) {
+                throw conflict("too_many_branches", "Bir kurumda en fazla $MAX_BRANCHES açık şube olabilir")
+            }
+        }
+
+        /** Kişinin bu şubelerden birini içeren kullanılmamış hoca kodları. */
+        fun deleteTrainerCodes(tx: DSLContext, gymIds: Collection<UUID>, createdBy: UUID) {
+            tx.deleteFrom(GYM_INVITES).where(GYM_INVITES.CREATED_BY.eq(createdBy)).and(GYM_INVITES.USED_AT.isNull)
+                .and(GYM_INVITES.ROLE.eq(GymRole.TRAINER))
+                .and(
+                    GYM_INVITES.GYM_ID.`in`(gymIds).or(
+                        GYM_INVITES.ID.`in`(
+                            DSL.select(GYM_INVITE_BRANCHES.INVITE_ID).from(GYM_INVITE_BRANCHES).where(GYM_INVITE_BRANCHES.GYM_ID.`in`(gymIds)),
+                        ),
+                    ),
+                ).execute()
+        }
     }
 }

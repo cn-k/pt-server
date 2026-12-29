@@ -6,6 +6,7 @@ import app.pt.config.AppConfig
 import app.pt.credits.CreditService
 import app.pt.measurements.MeasurementService
 import app.pt.gyms.ClassService
+import app.pt.gyms.GymManagerService
 import app.pt.gyms.GymReportService
 import app.pt.gyms.GymScheduleService
 import app.pt.gyms.GymService
@@ -111,6 +112,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
             classes,
             schedule,
             GymReportService(database.dsl, gyms, schedule, credits, clock),
+            GymManagerService(database.dsl, gyms, clock),
             TrainerNoteService(database.dsl, relationships, clock),
             versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)

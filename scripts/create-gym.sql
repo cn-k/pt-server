@@ -20,6 +20,18 @@ WHERE o.name = :'org' AND g.name = :'gym' AND lower(u.email) = lower(:'manager')
   AND NOT EXISTS (SELECT 1 FROM gym_students s WHERE s.student_id = u.id)
 ON CONFLICT DO NOTHING;
 
+-- Kurum yöneticisi olur ve kurumun bütün şubelerini yönetir; yeni şubeyi diğer kurum yöneticileri de yönetir.
+INSERT INTO organization_admins (organization_id, user_id)
+SELECT g.organization_id, m.user_id FROM gym_members m
+JOIN gyms g ON g.id = m.gym_id JOIN organizations o ON o.id = g.organization_id JOIN users u ON u.id = m.user_id
+WHERE o.name = :'org' AND g.name = :'gym' AND lower(u.email) = lower(:'manager') AND m.role = 'manager'
+ON CONFLICT DO NOTHING;
+INSERT INTO gym_members (gym_id, user_id, role)
+SELECT g.id, a.user_id, 'manager' FROM organization_admins a
+JOIN organizations o ON o.id = a.organization_id JOIN gyms g ON g.organization_id = o.id
+WHERE o.name = :'org'
+ON CONFLICT DO NOTHING;
+
 -- Boş dönerse yöneticinin hesabı yoktur ya da öğrenci olarak kullanılıyordur: hiçbir şey kaydedilmez.
 SELECT count(*) > 0 AS ok FROM gym_members m
 JOIN gyms g ON g.id = m.gym_id JOIN organizations o ON o.id = g.organization_id JOIN users u ON u.id = m.user_id

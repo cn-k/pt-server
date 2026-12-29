@@ -25,12 +25,14 @@ import app.pt.gyms.UpdateClassRequest
 import app.pt.gyms.CreateClassRequest
 import app.pt.gyms.CreateGymRequest
 import app.pt.gyms.GymInfoRequest
+import app.pt.gyms.GymManagerService
 import app.pt.gyms.GymReportService
 import app.pt.gyms.GymScheduleService
 import app.pt.gyms.GymService
 import app.pt.gyms.InviteTrainerRequest
 import app.pt.gyms.JoinGymRequest
 import app.pt.gyms.LeaveGymRequest
+import app.pt.gyms.ManagerAccessRequest
 import app.pt.gyms.PackagesByRequest
 import app.pt.gyms.TeachingRequest
 import app.pt.health.ReviewParqRequest
@@ -128,6 +130,7 @@ class ApiServer(
     private val classes: ClassService,
     private val gymSchedule: GymScheduleService,
     private val gymReports: GymReportService,
+    private val gymManagers: GymManagerService,
     private val trainerNotes: TrainerNoteService,
     private val publicPages: app.pt.web.PublicPages = app.pt.web.PublicPages(app.pt.web.PublicInfo()),
     private val versionGate: app.pt.web.AppVersionGate = app.pt.web.AppVersionGate(null),
@@ -340,6 +343,7 @@ class ApiServer(
 
         app.get("/api/gyms") { ctx -> ctx.json(gyms.list(ctx.user())) }
         app.post("/api/gyms") { ctx -> ctx.status(201).json(gyms.create(ctx.user(), ctx.body<CreateGymRequest>())) }
+        app.get("/api/gyms/closed") { ctx -> ctx.json(gymManagers.closed(ctx.user())) }
         app.post("/api/gyms/join") { ctx -> ctx.json(gyms.join(ctx.user(), ctx.body<JoinGymRequest>())) }
         app.put("/api/gyms/teaching") { ctx -> ctx.json(gyms.setTeaching(ctx.user(), ctx.body<TeachingRequest>())) }
         app.get("/api/gym-schedule") { ctx ->
@@ -382,6 +386,23 @@ class ApiServer(
         app.post("/api/gyms/{id}/student-code") { ctx ->
             ctx.status(201).json(gyms.renewStudentCode(ctx.user(), ctx.uuidParam("id")))
         }
+        app.get("/api/gyms/{id}/managers") { ctx -> ctx.json(gymManagers.list(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/gyms/{id}/manager-invites") { ctx ->
+            ctx.status(201).json(gymManagers.invite(ctx.user(), ctx.uuidParam("id"), ctx.body<ManagerAccessRequest>()))
+        }
+        app.put("/api/gyms/{id}/managers/{userId}") { ctx ->
+            gymManagers.update(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId"), ctx.body<ManagerAccessRequest>())
+            ctx.status(204)
+        }
+        app.delete("/api/gyms/{id}/managers/{userId}") { ctx ->
+            gymManagers.remove(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId"))
+            ctx.status(204)
+        }
+        app.post("/api/gyms/{id}/close") { ctx ->
+            gymManagers.close(ctx.user(), ctx.uuidParam("id"))
+            ctx.status(204)
+        }
+        app.post("/api/gyms/{id}/reopen") { ctx -> ctx.json(gymManagers.reopen(ctx.user(), ctx.uuidParam("id"))) }
         app.delete("/api/gyms/{id}/members/{userId}") { ctx ->
             gyms.removeMember(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId"), ctx.queryParam("role"))
             ctx.status(204)

@@ -46,7 +46,18 @@ object GymLinks {
 
     fun linkRelationship(tx: DSLContext, id: UUID, now: OffsetDateTime) = link(tx, RELATIONSHIPS.ID.eq(id), now)
 
-    /** Hocanın ve öğrencinin ortak şubeleri, ada göre. */
+    fun linkRelationships(tx: DSLContext, ids: Collection<UUID>, now: OffsetDateTime) = link(tx, RELATIONSHIPS.ID.`in`(ids), now)
+
+    /** Geri açılan şubenin hocalarının çalışmaları. */
+    fun linkGym(tx: DSLContext, gymId: UUID, now: OffsetDateTime) = link(
+        tx,
+        RELATIONSHIPS.TRAINER_ID.`in`(
+            tx.select(GYM_MEMBERS.USER_ID).from(GYM_MEMBERS).where(GYM_MEMBERS.GYM_ID.eq(gymId)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER)),
+        ),
+        now,
+    )
+
+    /** Hocanın ve öğrencinin ortak açık şubeleri, ada göre. */
     fun sharedGyms(tx: DSLContext, relationshipIds: Collection<UUID>): Map<UUID, List<GymRef>> {
         if (relationshipIds.isEmpty()) return emptyMap()
         return tx.select(RELATIONSHIPS.ID, GYMS.ID, GYMS.NAME)
@@ -54,7 +65,7 @@ object GymLinks {
             .join(GYM_MEMBERS).on(GYM_MEMBERS.USER_ID.eq(RELATIONSHIPS.TRAINER_ID)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER))
             .join(GYM_STUDENTS).on(GYM_STUDENTS.STUDENT_ID.eq(RELATIONSHIPS.STUDENT_ID)).and(GYM_STUDENTS.GYM_ID.eq(GYM_MEMBERS.GYM_ID))
             .join(GYMS).on(GYMS.ID.eq(GYM_MEMBERS.GYM_ID))
-            .where(RELATIONSHIPS.ID.`in`(relationshipIds))
+            .where(RELATIONSHIPS.ID.`in`(relationshipIds)).and(GYMS.CLOSED_AT.isNull)
             .orderBy(GYMS.NAME, GYMS.ID)
             .fetch()
             .groupBy({ it.value1() }, { GymRef(it.value2(), it.value3()) })

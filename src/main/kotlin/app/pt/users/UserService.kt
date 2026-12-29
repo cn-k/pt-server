@@ -10,6 +10,7 @@ import app.pt.auth.Principal
 import app.pt.db.generated.Tables.BODY_MEASUREMENTS
 import app.pt.db.generated.Tables.PARQ_RESPONSES
 import app.pt.db.generated.Tables.FEEDBACK
+import app.pt.db.generated.Tables.GYMS
 import app.pt.db.generated.Tables.GYM_MEMBERS
 import app.pt.db.generated.Tables.GYM_STUDENTS
 import app.pt.db.generated.Tables.USERS
@@ -210,8 +211,10 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
 
     /** Bir salonun üyesi ya da hocası mı; bunların telefonunu salon yönetimi görür. */
     private fun belongsToGym(userId: UUID): Boolean =
-        dsl.fetchExists(GYM_STUDENTS, GYM_STUDENTS.STUDENT_ID.eq(userId)) ||
-            dsl.fetchExists(GYM_MEMBERS, GYM_MEMBERS.USER_ID.eq(userId).and(GYM_MEMBERS.ROLE.eq("trainer")))
+        dsl.fetchExists(GYM_STUDENTS, GYM_STUDENTS.STUDENT_ID.eq(userId).and(GYM_STUDENTS.GYM_ID.`in`(openGyms()))) ||
+            dsl.fetchExists(GYM_MEMBERS, GYM_MEMBERS.USER_ID.eq(userId).and(GYM_MEMBERS.ROLE.eq("trainer")).and(GYM_MEMBERS.GYM_ID.`in`(openGyms())))
+
+    private fun openGyms() = dsl.select(GYMS.ID).from(GYMS).where(GYMS.CLOSED_AT.isNull)
 
     /** Gizlilik politikası ve aydınlatma metninin bu sürümünü onaylar. */
     fun acceptPrivacy(user: User, body: PrivacyConsentRequest): User {

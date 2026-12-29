@@ -8,6 +8,7 @@ import app.pt.config.AuthMode
 import app.pt.credits.CreditService
 import app.pt.db.Database
 import app.pt.gyms.ClassService
+import app.pt.gyms.GymManagerService
 import app.pt.gyms.GymReportService
 import app.pt.gyms.GymScheduleService
 import app.pt.gyms.GymService
@@ -57,10 +58,11 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { ClassService(get(), get(), get()) }
     single { GymScheduleService(get(), get(), get(), get()) }
     single { GymReportService(get(), get(), get(), get(), get()) }
+    single { GymManagerService(get(), get(), get()) }
     single { TrainerNoteService(get(), get(), get()) }
     single { AccountService(get(), get(), get()) }
     single<PushSender> { ExpoPushSender(config.expoAccessToken) }
     single { NotificationService(get(), get(), get()) }
-    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), app.pt.web.PublicPages(config.publicInfo), app.pt.web.AppVersionGate(config.minAppVersion)) }
+    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), app.pt.web.PublicPages(config.publicInfo), app.pt.web.AppVersionGate(config.minAppVersion)) }
     single { Jobs(get(), get(), get(), get()) }
 }
