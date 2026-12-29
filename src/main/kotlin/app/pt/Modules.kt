@@ -7,6 +7,9 @@ import app.pt.config.AppConfig
 import app.pt.config.AuthMode
 import app.pt.credits.CreditService
 import app.pt.db.Database
+import app.pt.gyms.ClassService
+import app.pt.gyms.GymScheduleService
+import app.pt.gyms.GymService
 import app.pt.health.ParqService
 import app.pt.measurements.MeasurementService
 import app.pt.notifications.ExpoPushSender
@@ -48,9 +51,12 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { ParqService(get(), get(), get()) }
     single { ProgressService(get(), get(), get()) }
     single { AvailabilityService(get(), get(), get()) }
-    single { AccountService(get(), get()) }
+    single { GymService(get(), get()) }
+    single { ClassService(get(), get(), get()) }
+    single { GymScheduleService(get(), get(), get()) }
+    single { AccountService(get(), get(), get()) }
     single<PushSender> { ExpoPushSender(config.expoAccessToken) }
     single { NotificationService(get(), get(), get()) }
-    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), app.pt.web.PublicPages(config.publicInfo), app.pt.web.AppVersionGate(config.minAppVersion)) }
+    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), app.pt.web.PublicPages(config.publicInfo), app.pt.web.AppVersionGate(config.minAppVersion)) }
     single { Jobs(get(), get(), get()) }
 }

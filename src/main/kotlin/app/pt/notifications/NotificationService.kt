@@ -127,8 +127,11 @@ class NotificationService(
                 val tomorrow = start.toLocalDate() == now.atZoneSameInstant(SessionRules.ZONE).toLocalDate().plusDays(1)
                 val title = if (tomorrow) "Yarın dersin var" else "Dersin ${start.format(HOUR)}'da"
                 val time = if (tomorrow) "${start.format(HOUR)} · " else ""
-                enqueue(tx, s.trainerId, title, time + students.joinToString { names[it] ?: "Öğrenci" }, s.id)
-                students.forEach { enqueue(tx, it, title, time + (names[s.trainerId] ?: "Hocan"), s.id) }
+                // Açık derste katılanların adı yerine ders adı ve sayı yazılır.
+                val forTrainer = s.title?.let { "$it · ${students.size} kişi" } ?: students.joinToString { names[it] ?: "Öğrenci" }
+                val forStudent = listOfNotNull(s.title, names[s.trainerId] ?: "Hocan").joinToString(" · ")
+                enqueue(tx, s.trainerId, title, time + forTrainer, s.id)
+                students.forEach { enqueue(tx, it, title, time + forStudent, s.id) }
                 tx.update(SESSIONS).set(SESSIONS.REMINDER_SENT_AT, now).where(SESSIONS.ID.eq(s.id)).execute()
                 count++
             }
@@ -148,9 +151,13 @@ class NotificationService(
         val tokens = dsl.selectFrom(PUSH_TOKENS)
             .where(PUSH_TOKENS.USER_ID.`in`(pending.map { it.userId }.distinct()))
             .fetchGroups(PUSH_TOKENS.USER_ID, PUSH_TOKENS.TOKEN)
+        // Açık ders kendi ekranında açılır.
+        val classIds = dsl.select(SESSIONS.ID).from(SESSIONS)
+            .where(SESSIONS.ID.`in`(pending.mapNotNull { it.sessionId }.distinct())).and(SESSIONS.CAPACITY.isNotNull)
+            .fetchSet(SESSIONS.ID)
         val messages = pending.flatMap { n ->
             val data = buildMap {
-                n.sessionId?.let { put("sessionId", it.toString()) }
+                n.sessionId?.let { put(if (it in classIds) "classId" else "sessionId", it.toString()) }
                 n.relationshipId?.let { put("parqRelationshipId", it.toString()) }
             }
             tokens[n.userId].orEmpty().map { PushMessage(it, n.title, n.body, data) }

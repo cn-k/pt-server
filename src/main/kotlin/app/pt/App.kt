@@ -15,6 +15,17 @@ import app.pt.credits.CreditService
 import app.pt.credits.UpdatePolicyRequest
 import app.pt.measurements.CreateMeasurementRequest
 import app.pt.measurements.MeasurementService
+import app.pt.gyms.AddTrainerRequest
+import app.pt.gyms.CancelClassRequest
+import app.pt.gyms.ClassAttendanceRequest
+import app.pt.gyms.ClassService
+import app.pt.gyms.CreateClassRequest
+import app.pt.gyms.GymScheduleService
+import app.pt.gyms.GymService
+import app.pt.gyms.InviteTrainerRequest
+import app.pt.gyms.JoinGymRequest
+import app.pt.gyms.LeaveGymRequest
+import app.pt.gyms.TeachingRequest
 import app.pt.health.ReviewParqRequest
 import app.pt.health.ParqService
 import app.pt.health.SubmitParqRequest
@@ -41,6 +52,7 @@ import app.pt.relationships.ProgramSharingRequest
 import app.pt.relationships.SetPermissionRequest
 import app.pt.relationships.CreateRelationshipRequest
 import app.pt.relationships.InviteService
+import app.pt.relationships.RelationshipGymRequest
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RespondRequest
 import app.pt.sessions.AddParticipantRequest
@@ -102,6 +114,9 @@ class ApiServer(
     private val availability: AvailabilityService,
     private val accounts: AccountService,
     private val notifications: NotificationService,
+    private val gyms: GymService,
+    private val classes: ClassService,
+    private val gymSchedule: GymScheduleService,
     private val publicPages: app.pt.web.PublicPages = app.pt.web.PublicPages(app.pt.web.PublicInfo()),
     private val versionGate: app.pt.web.AppVersionGate = app.pt.web.AppVersionGate(null),
 ) {
@@ -272,6 +287,9 @@ class ApiServer(
         app.put("/api/relationships/{id}/measurement-evaluation") { ctx ->
             ctx.json(relationships.setMeasurementEvaluation(ctx.user(), ctx.uuidParam("id"), ctx.body<MeasurementEvaluationRequest>()))
         }
+        app.put("/api/relationships/{id}/gym") { ctx ->
+            ctx.json(relationships.setGym(ctx.user(), ctx.uuidParam("id"), ctx.body<RelationshipGymRequest>()))
+        }
         app.get("/api/relationships/{id}/busy") { ctx ->
             ctx.json(
                 sessions.trainerBusy(
@@ -289,6 +307,50 @@ class ApiServer(
         app.post("/api/invites") { ctx -> ctx.status(201).json(invites.create(ctx.user())) }
         app.post("/api/invites/accept") { ctx ->
             ctx.json(invites.accept(ctx.user(), ctx.body<AcceptInviteRequest>()))
+        }
+
+        app.get("/api/gyms") { ctx -> ctx.json(gyms.list(ctx.user())) }
+        app.post("/api/gyms/join") { ctx -> ctx.json(gyms.join(ctx.user(), ctx.body<JoinGymRequest>())) }
+        app.put("/api/gyms/teaching") { ctx -> ctx.json(gyms.setTeaching(ctx.user(), ctx.body<TeachingRequest>())) }
+        app.get("/api/gym-schedule") { ctx ->
+            ctx.json(gymSchedule.schedule(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
+        }
+        app.get("/api/gyms/{id}/shared-students") { ctx ->
+            ctx.json(gymSchedule.sharedStudents(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.get("/api/gyms/{id}") { ctx -> ctx.json(gyms.detail(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/gyms/{id}/leave") { ctx ->
+            gyms.leave(ctx.user(), ctx.uuidParam("id"), ctx.body<LeaveGymRequest>())
+            ctx.status(204)
+        }
+        app.post("/api/gyms/{id}/trainer-invites") { ctx ->
+            ctx.status(201).json(gyms.inviteTrainer(ctx.user(), ctx.uuidParam("id"), ctx.body<InviteTrainerRequest>()))
+        }
+        app.post("/api/gyms/{id}/trainers") { ctx ->
+            gyms.addTrainer(ctx.user(), ctx.uuidParam("id"), ctx.body<AddTrainerRequest>())
+            ctx.status(204)
+        }
+        app.post("/api/gyms/{id}/student-code") { ctx ->
+            ctx.status(201).json(gyms.renewStudentCode(ctx.user(), ctx.uuidParam("id")))
+        }
+        app.delete("/api/gyms/{id}/members/{userId}") { ctx ->
+            gyms.removeMember(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId"), ctx.queryParam("role"))
+            ctx.status(204)
+        }
+        app.post("/api/gyms/{id}/classes") { ctx ->
+            ctx.status(201).json(classes.create(ctx.user(), ctx.uuidParam("id"), ctx.body<CreateClassRequest>()))
+        }
+        app.get("/api/classes") { ctx ->
+            ctx.json(classes.list(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
+        }
+        app.get("/api/classes/{id}") { ctx -> ctx.json(classes.get(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/classes/{id}/join") { ctx -> ctx.json(classes.join(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/classes/{id}/leave") { ctx -> ctx.json(classes.leave(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/classes/{id}/cancel") { ctx ->
+            ctx.json(classes.cancel(ctx.user(), ctx.uuidParam("id"), ctx.body<CancelClassRequest>()))
+        }
+        app.post("/api/classes/{id}/attendance") { ctx ->
+            ctx.json(classes.attendance(ctx.user(), ctx.uuidParam("id"), ctx.body<ClassAttendanceRequest>()))
         }
 
         app.get("/api/sessions/unanswered") { ctx ->

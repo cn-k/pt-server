@@ -5,6 +5,9 @@ import app.pt.auth.DevTokenVerifier
 import app.pt.config.AppConfig
 import app.pt.credits.CreditService
 import app.pt.measurements.MeasurementService
+import app.pt.gyms.ClassService
+import app.pt.gyms.GymScheduleService
+import app.pt.gyms.GymService
 import app.pt.health.ParqService
 import app.pt.programs.ProgressService
 import app.pt.config.AuthMode
@@ -89,6 +92,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
         sessions = SessionService(database.dsl, relationships, credits, clock)
         notifications = NotificationService(database.dsl, push, clock)
         workouts = WorkoutService(database.dsl, clock)
+        val gyms = GymService(database.dsl, clock)
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
             ProgramService(database.dsl), workouts, credits,
@@ -96,8 +100,11 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
             ParqService(database.dsl, relationships, clock),
             ProgressService(database.dsl, relationships, clock),
             AvailabilityService(database.dsl, relationships, clock),
-            AccountService(database.dsl, relationships),
+            AccountService(database.dsl, relationships, gyms),
             notifications,
+            gyms,
+            ClassService(database.dsl, gyms, clock),
+            GymScheduleService(database.dsl, gyms, credits),
             versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"

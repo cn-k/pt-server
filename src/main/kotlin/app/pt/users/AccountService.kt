@@ -12,6 +12,8 @@ import app.pt.db.generated.Tables.INVITES
 import app.pt.db.generated.Tables.RELATIONSHIP_REQUEST_ATTEMPTS
 import app.pt.db.generated.Tables.TRAINER_AVAILABILITY
 import app.pt.db.generated.Tables.USERS
+import app.pt.gyms.GymLinks
+import app.pt.gyms.GymService
 import app.pt.relationships.RelationshipService
 import org.jooq.DSLContext
 import java.time.LocalDate
@@ -22,11 +24,17 @@ import java.time.OffsetDateTime
  * dersleri, paketleri ve gelirleri bozulmaz. E-posta, telefon, doğum tarihi, cinsiyet ve ölçümler silinir;
  * aktif çalışmalar biter. Aynı e-postayla yeniden kayıt olan kişi boş, yeni bir hesapla başlar.
  */
-class AccountService(private val dsl: DSLContext, private val relationships: RelationshipService) {
+class AccountService(
+    private val dsl: DSLContext,
+    private val relationships: RelationshipService,
+    private val gyms: GymService,
+) {
     fun delete(me: User) {
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
+            GymLinks.lock(tx)
             relationships.endAllForDeletion(tx, me.id)
+            gyms.removeForDeletion(tx, me.id)
             tx.deleteFrom(BODY_MEASUREMENTS).where(BODY_MEASUREMENTS.USER_ID.eq(me.id)).execute()
             tx.deleteFrom(EXERCISE_TAGS).where(EXERCISE_TAGS.OWNER_ID.eq(me.id)).execute()
             tx.deleteFrom(TAGS).where(TAGS.OWNER_ID.eq(me.id)).execute()

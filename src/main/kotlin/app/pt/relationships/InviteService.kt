@@ -6,6 +6,7 @@ import app.pt.api.conflict
 import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
 import app.pt.db.generated.Tables.INVITES
+import app.pt.gyms.GymLinks
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.users.User
 import app.pt.users.requireCanInvite
@@ -58,11 +59,14 @@ class InviteService(
 
         val relationshipId = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
+            GymLinks.lock(tx)
             val invite = tx.selectFrom(INVITES).where(INVITES.CODE.eq(code)).forUpdate().fetchOne()
                 ?: throw notFound("Davet kodu bulunamadı")
             if (invite.usedAt != null) throw conflict("invite_used", "Bu davet kodu zaten kullanılmış")
             if (invite.expiresAt.isBefore(OffsetDateTime.now())) throw conflict("invite_expired", "Bu davet kodunun süresi dolmuş")
             if (invite.trainerId == me.id) throw badRequest("self_relationship", "Kendi davet kodunuzu kullanamazsınız")
+
+            GymLinks.requireCanBeStudent(tx, me.id)
 
             val open = tx.selectFrom(RELATIONSHIPS)
                 .where(RELATIONSHIPS.TRAINER_ID.eq(invite.trainerId))
@@ -101,6 +105,7 @@ class InviteService(
                 .set(INVITES.USED_AT, OffsetDateTime.now())
                 .where(INVITES.ID.eq(invite.id))
                 .execute()
+            GymLinks.linkRelationship(tx, id, OffsetDateTime.now())
             id
         }
         return relationships.get(me, relationshipId)

@@ -48,6 +48,21 @@ object SessionRules {
     /** Tekrarlayan dersler bugünden itibaren bu kadar hafta ileriye kadar takvime üretilir. */
     const val HORIZON_WEEKS = 12L
     const val MAX_LIST_RANGE_DAYS = 62L
+
+    fun validateSlot(startsAt: OffsetDateTime, durationMinutes: Int) {
+        val local = startsAt.atZoneSameInstant(ZONE)
+        if (local.minute % SLOT_MINUTES != 0 || local.second != 0 || local.nano != 0) {
+            throw badRequest("invalid_slot", "Ders saati tam saat veya buçuk olmalı (ör. 13:00, 13:30)")
+        }
+        if (durationMinutes !in MIN_DURATION_MINUTES..MAX_DURATION_MINUTES ||
+            durationMinutes % SLOT_MINUTES != 0
+        ) {
+            throw badRequest(
+                "invalid_duration",
+                "Ders süresi ${MIN_DURATION_MINUTES}-${MAX_DURATION_MINUTES} dakika arasında ve 30'un katı olmalı",
+            )
+        }
+    }
 }
 
 object SessionStatus {
@@ -300,7 +315,7 @@ class SessionService(
         val rel = relationships.requireActiveForParty(me, relationshipId)
         val startsAt = body.startsAt ?: throw badRequest("invalid_start", "Başlangıç zamanı gerekli")
         val duration = body.durationMinutes ?: SessionRules.DEFAULT_DURATION_MINUTES
-        validateSlot(startsAt, duration)
+        SessionRules.validateSlot(startsAt, duration)
         if (!startsAt.toInstant().isAfter(clock.instant())) {
             throw badRequest("start_in_past", "Geçmiş bir saate ders eklenemez")
         }
@@ -372,11 +387,11 @@ class SessionService(
             throw badRequest("group_too_large", "Bir derste en fazla $MAX_GROUP_SIZE öğrenci olabilir")
         }
         val rels = relationshipIds.map { relationships.requireActiveForParty(me, it) }
-        if (rels.any { it.trainerId != me.id }) throw forbidden("Grup dersini sadece hoca oluşturabilir")
-        if (body.repeatWeekly == true) throw badRequest("group_no_repeat", "Grup dersi şimdilik tekrarlanamıyor")
+        if (rels.any { it.trainerId != me.id }) throw forbidden("Ortak dersi sadece hoca oluşturabilir")
+        if (body.repeatWeekly == true) throw badRequest("group_no_repeat", "Ortak ders şimdilik tekrarlanamıyor")
         val startsAt = body.startsAt ?: throw badRequest("invalid_start", "Başlangıç zamanı gerekli")
         val duration = body.durationMinutes ?: SessionRules.DEFAULT_DURATION_MINUTES
-        validateSlot(startsAt, duration)
+        SessionRules.validateSlot(startsAt, duration)
         if (!isFuture(startsAt)) throw badRequest("start_in_past", "Geçmiş bir saate ders eklenemez")
         val location = validateLocation(body.location)
         val end = startsAt.plusMinutes(duration.toLong())
@@ -408,7 +423,7 @@ class SessionService(
             }
             rels.forEach {
                 NotificationService.enqueue(
-                    tx, it.studentId, "Grup dersi daveti",
+                    tx, it.studentId, "Ortak ders daveti",
                     "${me.displayName} · ${NotificationService.dayTime(startsAt)}", sessionId = sessionId,
                 )
             }
@@ -504,7 +519,7 @@ class SessionService(
             if (accept) credits.allocate(tx, relIds, me.id) else cancelIfEmpty(tx, session.id, me.id)
             NotificationService.enqueue(
                 tx, session.trainerId,
-                if (accept) "Grup dersine katılacak" else "Grup dersine katılmayacak",
+                if (accept) "Ortak derse katılacak" else "Ortak derse katılmayacak",
                 "${me.displayName} · ${NotificationService.dayTime(locked.startsAt)}", sessionId = session.id,
             )
         }
@@ -552,7 +567,7 @@ class SessionService(
                 throw conflict("not_reschedulable", "Bu dersin saati artık değiştirilemez")
             }
             val duration = Duration.between(session.startsAt, session.endsAt).toMinutes().toInt()
-            validateSlot(startsAt, duration)
+            SessionRules.validateSlot(startsAt, duration)
             if (!isFuture(startsAt)) throw badRequest("start_in_past", "Geçmiş bir saate ders taşınamaz")
             if (startsAt.isEqual(session.startsAt)) throw badRequest("same_time", "Ders zaten bu saatte")
             if (isGroup(tx, id)) return@transactionResult moveGroup(tx, me, session, startsAt)
@@ -571,7 +586,7 @@ class SessionService(
 
     /** Grup dersinde hoca saati hemen taşır; öğrencilerin daveti sıfırlanır ve ayrılan haklar iade edilir. */
     private fun moveGroup(tx: DSLContext, me: User, session: SessionsRecord, startsAt: OffsetDateTime): List<UUID> {
-        if (me.id != session.trainerId) throw forbidden("Grup dersinin saatini sadece hoca değiştirebilir")
+        if (me.id != session.trainerId) throw forbidden("Ortak dersin saatini sadece hoca değiştirebilir")
         lockParticipants(tx, session)
         val end = startsAt.plus(Duration.between(session.startsAt, session.endsAt))
         requireFree(tx, session, startsAt, end, ignore = listOf(session.id))
@@ -585,7 +600,7 @@ class SessionService(
             .execute()
         credits.onCancelled(tx, listOf(session.id), cancelledBy = me.id, burnAllowed = false, skip = left, note = "Saat değişti")
         val change = "${NotificationService.dayTime(session.startsAt)} → ${NotificationService.dayTime(startsAt)}"
-        notifyCounterpart(tx, me, session, "Grup dersinin saati değişti", change)
+        notifyCounterpart(tx, me, session, "Ortak dersin saati değişti", change)
         return listOf(session.id)
     }
 
@@ -871,7 +886,7 @@ class SessionService(
             cancelIfEmpty(tx, session.id, me.id)
             val why = reason?.let { " · $it" } ?: ""
             NotificationService.enqueue(
-                tx, session.trainerId, "Grup dersinden ayrılan var",
+                tx, session.trainerId, "Ortak dersten ayrılan var",
                 "${me.displayName} · ${NotificationService.dayTime(locked.startsAt)}$why", sessionId = session.id,
             )
         }
@@ -898,7 +913,7 @@ class SessionService(
         }
         val now = OffsetDateTime.now(clock)
         if (isGroup(dsl, id)) {
-            val studentId = body.studentId ?: throw badRequest("invalid_body", "Grup dersinde studentId gerekli")
+            val studentId = body.studentId ?: throw badRequest("invalid_body", "Ortak derste studentId gerekli")
             markInGroup(id, session.trainerId, studentId, attended)
             return byIds(me, listOf(id)).single()
         }
@@ -1160,7 +1175,7 @@ class SessionService(
                     .execute()
             }
             NotificationService.enqueue(
-                tx, rel.studentId, "Grup dersi daveti",
+                tx, rel.studentId, "Ortak ders daveti",
                 "${me.displayName} · ${NotificationService.dayTime(session.startsAt)}", sessionId = id,
             )
         }
@@ -1188,7 +1203,7 @@ class SessionService(
             )
             cancelIfEmpty(tx, id, me.id)
             NotificationService.enqueue(
-                tx, studentId, "Grup dersinden çıkarıldın",
+                tx, studentId, "Ortak dersten çıkarıldın",
                 "${me.displayName} · ${NotificationService.dayTime(session.startsAt)}", sessionId = id,
             )
         }
@@ -1198,7 +1213,7 @@ class SessionService(
     private fun requireOwnGroup(me: User, id: UUID) {
         val session = loadForParty(me, id)
         if (session.trainerId != me.id) throw forbidden("Katılımcıları sadece hoca değiştirebilir")
-        if (!isGroup(dsl, id)) throw conflict("not_group", "Bu bir grup dersi değil")
+        if (!isGroup(dsl, id)) throw conflict("not_group", "Bu ders tek öğrencili")
     }
 
     private fun insertParticipant(tx: DSLContext, sessionId: UUID, plan: NewSession, status: String) {
@@ -1251,21 +1266,6 @@ class SessionService(
             .fetch()
     }
 
-    private fun validateSlot(startsAt: OffsetDateTime, durationMinutes: Int) {
-        val local = startsAt.atZoneSameInstant(zone)
-        if (local.minute % SessionRules.SLOT_MINUTES != 0 || local.second != 0 || local.nano != 0) {
-            throw badRequest("invalid_slot", "Ders saati tam saat veya buçuk olmalı (ör. 13:00, 13:30)")
-        }
-        if (durationMinutes !in SessionRules.MIN_DURATION_MINUTES..SessionRules.MAX_DURATION_MINUTES ||
-            durationMinutes % SessionRules.SLOT_MINUTES != 0
-        ) {
-            throw badRequest(
-                "invalid_duration",
-                "Ders süresi ${SessionRules.MIN_DURATION_MINUTES}-${SessionRules.MAX_DURATION_MINUTES} dakika arasında ve 30'un katı olmalı",
-            )
-        }
-    }
-
     private fun validateLocation(location: LocationDto?): LocationDto {
         val type = location?.type ?: "gym"
         if (type !in setOf("gym", "online", "other")) {
@@ -1288,7 +1288,7 @@ class SessionService(
     private fun format(time: OffsetDateTime): String = time.atZoneSameInstant(zone).format(FORMAT)
 
     private fun loadForParty(me: User, id: UUID): SessionsRecord {
-        val session = dsl.selectFrom(SESSIONS).where(SESSIONS.ID.eq(id)).fetchOne()
+        val session = dsl.selectFrom(SESSIONS).where(SESSIONS.ID.eq(id)).and(SESSIONS.CAPACITY.isNull).fetchOne()
             ?: throw notFound("Ders bulunamadı")
         val isParticipant = dsl.fetchExists(
             SESSION_PARTICIPANTS,
@@ -1335,7 +1335,8 @@ class SessionService(
                     .and(SESSION_WORKOUTS.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID)),
             )
             .leftJoin(TRAINER_SETTINGS).on(TRAINER_SETTINGS.TRAINER_ID.eq(SESSIONS.TRAINER_ID))
-            .where(mine).and(filter)
+            // Salonun açık dersleri ayrı uçlardan verilir (gyms/ClassService).
+            .where(mine).and(SESSIONS.CAPACITY.isNull).and(filter)
             .orderBy(SESSIONS.STARTS_AT, SESSIONS.ID)
             .fetch()
 

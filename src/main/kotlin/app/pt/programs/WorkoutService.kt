@@ -590,7 +590,7 @@ class WorkoutService(
      * ama antrenman ve set verisini göremez (öğrencinin verisi öğrenciye aittir).
      */
     private fun access(me: User, sessionId: UUID, studentId: UUID?): Access {
-        val session = dsl.selectFrom(SESSIONS).where(SESSIONS.ID.eq(sessionId)).fetchOne()
+        val session = dsl.selectFrom(SESSIONS).where(SESSIONS.ID.eq(sessionId)).and(SESSIONS.CAPACITY.isNull).fetchOne()
             ?: throw notFound("Ders bulunamadı")
         val participants = dsl.select(
             SESSION_PARTICIPANTS.STUDENT_ID, SESSION_PARTICIPANTS.STATUS, RELATIONSHIPS.STATUS, RELATIONSHIPS.SET_PERMISSION,

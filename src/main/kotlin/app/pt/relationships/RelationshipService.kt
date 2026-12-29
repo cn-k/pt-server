@@ -14,6 +14,7 @@ import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
 import app.pt.api.tooManyRequests
 import app.pt.credits.CreditService
+import app.pt.db.generated.Tables.GYMS
 import app.pt.db.generated.Tables.PARQ_RESPONSES
 import app.pt.db.generated.Tables.PROGRAMS
 import app.pt.db.generated.Tables.PROGRAM_DAYS
@@ -24,6 +25,8 @@ import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.SESSION_SERIES
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.RelationshipsRecord
+import app.pt.gyms.GymLinks
+import app.pt.gyms.GymRef
 import app.pt.users.ContactProfile
 import app.pt.users.User
 import app.pt.users.requireCanInvite
@@ -81,7 +84,16 @@ data class RelationshipView(
     val setPermission: String = SetPermission.ALLOW,
     /** Sadece aktif bağlantıda hocaya: öğrencinin set değiştirdiği, görülmemiş dersler; en yenisi ilk. */
     val unseenWorkoutSessionIds: List<UUID> = emptyList(),
+    /** Aktif çalışmanın dersleri, paketi ve ücreti bu salonun yönetimine görünür; görünmüyorsa null. */
+    val gym: GymRef? = null,
+    /** Sadece hocaya: "Özel öğrencim" seçili, hiçbir salona görünmez. */
+    val gymPrivate: Boolean = false,
+    /** Sadece aktif bağlantıda hocaya: öğrenciyle ortak salonları; hangisine görüneceğini seçebilir. */
+    val sharedGyms: List<GymRef> = emptyList(),
 )
+
+/** private: true ise hiçbir salona görünmez. false ise `gymId` (ortak salonlardan biri; boşsa ilki). */
+data class RelationshipGymRequest(val private: Boolean?, val gymId: UUID? = null)
 
 /** Atanmış programın adı ve günlerinin adları; ayrıntılar (egzersizler) paylaşım iznine bağlı. */
 data class ProgramRef(val id: UUID, val name: String, val dayNames: List<String> = emptyList())
@@ -173,6 +185,13 @@ class RelationshipService(
             .orderBy(SESSIONS.STARTS_AT.desc())
             .fetch()
             .groupBy({ it.value1()!! }, { it.value2()!! })
+        val gymNames = dsl.select(GYMS.ID, GYMS.NAME).from(GYMS)
+            .where(GYMS.ID.`in`(rows.mapNotNull { it.get(RELATIONSHIPS.GYM_ID) }.distinct()))
+            .fetchMap(GYMS.ID, GYMS.NAME)
+        val sharedGyms = GymLinks.sharedGyms(
+            dsl,
+            rows.map { it.into(RELATIONSHIPS) }.filter { it.trainerId == me.id && it.status == RelationshipStatus.ACTIVE }.map { it.id },
+        )
         return rows.map { r ->
             val rel = r.into(RELATIONSHIPS)
             // E-posta, bağlantı bittikten sonra karşı tarafa gösterilmez.
@@ -195,6 +214,8 @@ class RelationshipService(
                     .takeIf { rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE },
                 unseenWorkoutSessionIds = unseen[rel.id].orEmpty()
                     .takeIf { rel.trainerId == me.id && rel.status == RelationshipStatus.ACTIVE }.orEmpty(),
+                gym = rel.gymId?.takeIf { rel.status == RelationshipStatus.ACTIVE }?.let { GymRef(it, gymNames.getValue(it)) },
+                sharedGyms = sharedGyms[rel.id].orEmpty(),
             )
         }
     }
@@ -232,6 +253,8 @@ class RelationshipService(
 
         val other = users.findByEmail(email)?.takeIf { it.acceptsEmailRequests && it.emailVerified && it.id != me.id }
             ?: return EmailRequestResult()
+        // Yönetici öğrenci olamaz; yanıt yine aynıdır.
+        if (GymLinks.isManager(dsl, other.id)) return EmailRequestResult()
         val (trainerId, studentId) = me.id to other.id
         val id = UUID.randomUUID()
         try {
@@ -258,9 +281,11 @@ class RelationshipService(
 
         val resultId = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
+            GymLinks.lock(tx)
+            if (accept) GymLinks.requireCanBeStudent(tx, rel.studentId)
             // Aynı hocayla daha önce çalışılmışsa eski kayıt yeniden açılır, bekleyen istek kaydı silinir.
             val previous = if (accept) endedFor(tx, rel.trainerId, rel.studentId) else null
-            if (previous != null) {
+            val resultId = if (previous != null) {
                 tx.deleteFrom(RELATIONSHIPS).where(RELATIONSHIPS.ID.eq(id)).execute()
                 reactivate(tx, previous)
                 previous.id
@@ -272,6 +297,8 @@ class RelationshipService(
                     .execute()
                 id
             }
+            GymLinks.linkRelationship(tx, resultId, OffsetDateTime.now())
+            resultId
         }
         return get(me, resultId)
     }
@@ -467,6 +494,36 @@ class RelationshipService(
         return get(me, id)
     }
 
+    /** Hoca, öğrencinin hangi ortak salona görüneceğini seçer ya da onu özel öğrencisi yapar. */
+    fun setGym(me: User, id: UUID, body: RelationshipGymRequest): RelationshipView {
+        val private = body.private ?: throw badRequest("invalid_private", "private alanı gerekli")
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            GymLinks.lock(tx)
+            val rel = loadForParty(me, id)
+            if (rel.trainerId != me.id) throw forbidden("Bunu sadece hoca değiştirebilir")
+            if (rel.status != RelationshipStatus.ACTIVE) throw conflict("not_active", "Bu bağlantı aktif değil")
+            if (private) {
+                GymLinks.clear(tx, RELATIONSHIPS.ID.eq(id))
+                tx.update(RELATIONSHIPS).set(RELATIONSHIPS.GYM_PRIVATE, true).where(RELATIONSHIPS.ID.eq(id)).execute()
+                return@transaction
+            }
+            val shared = GymLinks.sharedGyms(tx, listOf(id))[id].orEmpty()
+            val target = if (body.gymId == null) {
+                shared.firstOrNull { it.id == rel.gymId } ?: shared.firstOrNull()
+            } else {
+                shared.firstOrNull { it.id == body.gymId } ?: throw badRequest("invalid_gym", "Öğrenciyle ortak salonunuz değil")
+            }
+            if (target == null) {
+                tx.update(RELATIONSHIPS).set(RELATIONSHIPS.GYM_PRIVATE, false).where(RELATIONSHIPS.ID.eq(id)).execute()
+            } else if (target.id != rel.gymId) {
+                GymLinks.set(tx, id, target.id, OffsetDateTime.now())
+                GymLinks.notifyStudent(tx, rel.studentId, rel.trainerId, target.name)
+            }
+        }
+        return get(me, id)
+    }
+
     /** Hoca, öğrencinin set girip giremeyeceğini seçer. */
     fun setSetPermission(me: User, id: UUID, body: SetPermissionRequest): RelationshipView {
         val permission = body.permission?.takeIf { it in SetPermission.ALL }
@@ -552,6 +609,8 @@ class RelationshipService(
         parqMissing: Boolean,
         studentHealthConsent: Boolean?,
         unseenWorkoutSessionIds: List<UUID>,
+        gym: GymRef?,
+        sharedGyms: List<GymRef>,
     ) = RelationshipView(
         id = rel.id,
         trainer = trainer,
@@ -575,5 +634,8 @@ class RelationshipService(
         studentHealthConsent = studentHealthConsent,
         setPermission = rel.setPermission,
         unseenWorkoutSessionIds = unseenWorkoutSessionIds,
+        gym = gym,
+        gymPrivate = rel.trainerId == me.id && rel.gymPrivate,
+        sharedGyms = sharedGyms,
     )
 }

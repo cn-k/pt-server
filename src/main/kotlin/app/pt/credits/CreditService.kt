@@ -362,6 +362,17 @@ class CreditService(
     }
 
     /**
+     * Salon yöneticisi için: [since] anında hâlâ geçerli olan ve sonradan eklenen paketler, hocanın notu olmadan.
+     * Yetkiyi çağıran kontrol eder.
+     */
+    fun packagesSince(relationshipId: UUID, since: OffsetDateTime): List<PackageView> {
+        val day = since.atZoneSameInstant(zone).toLocalDate()
+        return packageViews(dsl, relationshipId)
+            .filter { it.closedAt?.isBefore(since) != true && it.expiresOn?.isBefore(day) != true && it.finishedOn?.isBefore(day) != true }
+            .map { it.copy(note = null) }
+    }
+
+    /**
      * [date] tarihindeki bir ders için boşta kalan hak. Hoca hiçbir öğrencisine paket girmemişse null:
      * paket kullanmıyor demektir, kısıtlama yapılmaz.
      */
