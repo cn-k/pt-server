@@ -499,4 +499,33 @@ class GymPackageApiTest {
         assertEquals(204, t.delete("/api/me", gone).status)
         assertTrue(title in managerInbox(s.g.manager))
     }
+
+    @Test
+    fun `odeme tarihi secilir, tahsilat o ayin raporuna yazilir`() {
+        val s = setup()
+        val today = LocalDate.ofInstant(t.clock.now, SessionRules.ZONE)
+        val lastMonth = today.minusMonths(1)
+        fun collected(day: LocalDate) = t.get("/api/gym-reports?gymId=${s.g.id}&month=${day.toString().take(7)}", s.g.manager)
+            .body["money"]["collected"].asInt()
+        assertEquals(204, sell(s, pkg + mapOf("paid" to true, "paidOn" to "$lastMonth")).status)
+        val id = work(s)["packages"][0]["id"].asText()
+        fun pay(body: Map<String, Any>) = t.put("/api/packages/$id/payment", s.g.manager, body)
+        fun paidOn() = work(s)["packages"][0]["paidOn"].takeIf { !it.isNull }?.asText()
+        assertEquals("$lastMonth", paidOn())
+        assertEquals(9000 to 0, collected(lastMonth) to collected(today))
+
+        // Tarihsiz istek (eski uygulama) var olan tarihi değiştirmez.
+        assertEquals(204, pay(mapOf("paid" to true)).status)
+        assertEquals("$lastMonth", paidOn())
+        assertEquals(204, pay(mapOf("paid" to true, "paidOn" to "$today")).status)
+        assertEquals(0 to 9000, collected(lastMonth) to collected(today))
+        val notes = history(id, s.g.manager).body.filter { it["kind"].asText() == "paid" }.map { it["note"].asText() }
+        assertEquals(2, notes.size)
+        assertTrue(notes.all { it.startsWith("Ödeme tarihi ") }, notes.toString())
+
+        assertEquals("invalid_payment_date", code(pay(mapOf("paid" to true, "paidOn" to "${today.plusDays(1)}"))))
+        assertEquals("invalid_payment_date", code(pay(mapOf("paid" to true, "paidOn" to "${today.minusYears(1).minusDays(1)}"))))
+        assertEquals(204, pay(mapOf("paid" to false)).status)
+        assertEquals(null, paidOn())
+    }
 }

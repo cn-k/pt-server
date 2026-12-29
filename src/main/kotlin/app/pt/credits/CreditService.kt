@@ -131,9 +131,12 @@ data class CreatePackageRequest(
     val price: BigDecimal? = null,
     val note: String? = null,
     val paid: Boolean? = false,
+    /** Ödemenin alındığı gün; boşsa bugün. */
+    val paidOn: LocalDate? = null,
 )
 
-data class PackagePaymentRequest(val paid: Boolean?)
+/** paidOn: ödemenin alındığı gün. Boşsa yeni ödemede bugün, zaten ödenmişte değişmez. */
+data class PackagePaymentRequest(val paid: Boolean?, val paidOn: LocalDate? = null)
 
 /** relationshipId: kalan hakların geçeceği, aynı öğrencinin başka hocayla çalışması. */
 data class TransferPackageRequest(val relationshipId: UUID?)
@@ -157,6 +160,8 @@ data class PackageView(
     val createdAt: OffsetDateTime,
     val closedAt: OffsetDateTime?,
     val paid: Boolean,
+    /** Ödemenin alındığı gün; raporda tahsilat bu günün ayına yazılır. */
+    val paidOn: LocalDate?,
     /** Hakları tamamen kullanılmış pakette son hareketin günü; hakkı ya da ayrılmış dersi varsa null. */
     val finishedOn: LocalDate?,
     /** Paketi satan ve yöneten salon; hoca eklediyse null. Salonun paketinde ücret ve not hocaya verilmez. */
@@ -587,6 +592,7 @@ class CreditService(
             throw badRequest("invalid_price", "Fiyat geçerli bir tutar olmalı")
         }
         val note = cleanNote(body.note)
+        val paidAt = if (body.paid == true) paymentTime(body.paidOn) else null
 
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
@@ -612,12 +618,12 @@ class CreditService(
                 .set(PACKAGES.STATUS, PackageStatus.ACTIVE)
                 .set(PACKAGES.PRICE, body.price)
                 .set(PACKAGES.NOTE, note)
-                .set(PACKAGES.PAID_AT, if (body.paid == true) now() else null)
+                .set(PACKAGES.PAID_AT, paidAt)
                 .set(PACKAGES.CREATED_AT, now())
                 .set(PACKAGES.GYM_ID, gymId)
                 .set(PACKAGES.CREATED_BY, me.id)
                 .execute()
-            if (body.paid == true) ledger(tx, id, null, LedgerKind.PAID, 0, null, me.id)
+            if (paidAt != null) ledger(tx, id, null, LedgerKind.PAID, 0, paymentNote(paidAt), me.id)
             allocateLocked(tx, rel.id, me.id)
         }
     }
@@ -681,17 +687,35 @@ class CreditService(
         val (edited, rel) = loadPackageForOwner(me, packageId)
         val pkg = edited.originId?.let { id -> dsl.selectFrom(PACKAGES).where(PACKAGES.ID.eq(id)).fetchSingle() } ?: edited
         val paid = body.paid ?: throw badRequest("invalid_body", "paid alanı gerekli")
-        // Zaten ödenmiş pakette ilk ödeme zamanı korunur.
+        val next = if (paid) paymentTime(body.paidOn) else null
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
-            val changed = tx.update(PACKAGES)
-                .set(PACKAGES.PAID_AT, if (paid) now() else null)
-                .where(PACKAGES.ID.eq(pkg.id)).and(if (paid) PACKAGES.PAID_AT.isNull else PACKAGES.PAID_AT.isNotNull)
-                .execute()
-            if (changed > 0) ledger(tx, pkg.id, null, if (paid) LedgerKind.PAID else LedgerKind.UNPAID, 0, null, me.id)
+            val current = tx.select(PACKAGES.PAID_AT).from(PACKAGES).where(PACKAGES.ID.eq(pkg.id)).forUpdate().fetchSingle(PACKAGES.PAID_AT)
+            // Tarih verilmeden ya da aynı günle gelen istek ilk ödeme zamanını korur.
+            val same = if (next == null) current == null
+            else current != null && (body.paidOn == null || dayOf(current) == dayOf(next))
+            if (same) return@transaction
+            tx.update(PACKAGES).set(PACKAGES.PAID_AT, next).where(PACKAGES.ID.eq(pkg.id)).execute()
+            if (next == null) ledger(tx, pkg.id, null, LedgerKind.UNPAID, 0, null, me.id)
+            else ledger(tx, pkg.id, null, LedgerKind.PAID, 0, paymentNote(next, always = current != null), me.id)
         }
         return summaryForParty(me, rel)
     }
+
+    /** Geçmiş bir günün ödemesi o günün öğlenine yazılır. */
+    private fun paymentTime(day: LocalDate?): OffsetDateTime {
+        val today = today()
+        if (day == null || day == today) return now()
+        if (day.isAfter(today)) throw badRequest("invalid_payment_date", "Ödeme tarihi gelecekte olamaz")
+        if (day.isBefore(today.minusYears(1))) throw badRequest("invalid_payment_date", "Ödeme tarihi en fazla bir yıl önce olabilir")
+        return day.atTime(12, 0).atZone(zone).toOffsetDateTime()
+    }
+
+    /** Hareketin günü ile ödemenin günü farklıysa (ya da tarih değiştiyse) geçmişe ödeme günü yazılır. */
+    private fun paymentNote(at: OffsetDateTime, always: Boolean = false): String? =
+        if (always || dayOf(at) != today()) "Ödeme tarihi ${dayOf(at).format(DATE)}" else null
+
+    private fun dayOf(at: OffsetDateTime): LocalDate = at.atZoneSameInstant(zone).toLocalDate()
 
     fun adjust(me: User, packageId: UUID, body: AdjustPackageRequest): CreditSummary? {
         val (pkg, rel) = loadPackageForOwner(me, packageId)
@@ -935,7 +959,8 @@ class CreditService(
             tx.select(GYMS.ID, GYMS.NAME).from(GYMS).where(GYMS.ID.`in`(gyms)).fetch().associate { it.value1() to it.value2() }
         }.orEmpty()
         val paidOrigins = packages.mapNotNull { it.originId }.toSet().takeIf { it.isNotEmpty() }?.let { origins ->
-            tx.select(PACKAGES.ID).from(PACKAGES).where(PACKAGES.ID.`in`(origins)).and(PACKAGES.PAID_AT.isNotNull).fetchSet(PACKAGES.ID)
+            tx.select(PACKAGES.ID, PACKAGES.PAID_AT).from(PACKAGES).where(PACKAGES.ID.`in`(origins)).and(PACKAGES.PAID_AT.isNotNull)
+                .fetchMap(PACKAGES.ID, PACKAGES.PAID_AT)
         }.orEmpty()
         val today = today()
         return packages.groupBy({ it.relationshipId }) { p ->
@@ -944,6 +969,7 @@ class CreditService(
             val consumed = c[CreditState.CONSUMED] ?: 0
             val burned = c[CreditState.BURNED] ?: 0
             val adj = adjustments[p.id] ?: 0
+            val paidAt = if (p.originId == null) p.paidAt else paidOrigins[p.originId]
             PackageView(
                 id = p.id,
                 totalCredits = p.totalCredits,
@@ -957,7 +983,8 @@ class CreditService(
                 status = p.status,
                 price = p.price,
                 note = p.note,
-                paid = if (p.originId == null) p.paidAt != null else p.originId in paidOrigins,
+                paid = paidAt != null,
+                paidOn = paidAt?.let(::dayOf),
                 gym = p.gymId?.let { GymRef(it, gymNames.getValue(it)) },
                 transferred = p.originId != null,
                 moved = p.movedTo != null,
@@ -1055,6 +1082,7 @@ class CreditService(
         const val MAX_CANCEL_WINDOW_HOURS = 168
         const val MAX_PACKAGE_CREDITS = 500
         const val HISTORY_LIMIT = 100
+        private val DATE = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy")
         /** Birinin elle yaptığı hareketler. */
         private val MANUAL = listOf(LedgerKind.ADJUST, LedgerKind.PAID, LedgerKind.UNPAID)
         /** Derse katılmayan katılımcı durumları. */
