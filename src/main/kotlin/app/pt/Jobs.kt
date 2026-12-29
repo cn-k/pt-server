@@ -1,5 +1,6 @@
 package app.pt
 
+import app.pt.gyms.ClassService
 import app.pt.notifications.NotificationService
 import app.pt.programs.WorkoutService
 import app.pt.sessions.SessionService
@@ -14,6 +15,7 @@ import java.util.concurrent.TimeUnit
  */
 class Jobs(
     private val sessions: SessionService,
+    private val classes: ClassService,
     private val notifications: NotificationService,
     private val workouts: WorkoutService,
 ) : AutoCloseable {
@@ -31,7 +33,7 @@ class Jobs(
     fun runOnce() {
         try {
             val completed = sessions.completePastSessions()
-            val created = sessions.extendSeries()
+            val created = sessions.extendSeries() + classes.extendSeries()
             // Ayarı açık öğrencilerde dersten ~24 saat önce programın sıradaki antrenmanı eklenir; yeni üretilen dersler de bu turda görülür.
             val attached = workouts.attachUpcoming()
             if (completed > 0 || created > 0 || attached > 0) {

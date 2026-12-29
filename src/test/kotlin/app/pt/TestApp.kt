@@ -74,6 +74,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
     val database: Database
     val sessions: SessionService
     val workouts: WorkoutService
+    val classes: ClassService
     val push = FakePushSender()
     val notifications: NotificationService
     private val app: Javalin
@@ -93,6 +94,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
         notifications = NotificationService(database.dsl, push, clock)
         workouts = WorkoutService(database.dsl, clock)
         val gyms = GymService(database.dsl, clock)
+        classes = ClassService(database.dsl, gyms, clock)
         app = ApiServer(
             DevTokenVerifier(), database.dsl, users, relationships, invites, sessions,
             ProgramService(database.dsl), workouts, credits,
@@ -103,7 +105,7 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
             AccountService(database.dsl, relationships, gyms),
             notifications,
             gyms,
-            ClassService(database.dsl, gyms, clock),
+            classes,
             GymScheduleService(database.dsl, gyms, credits, clock),
             versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)

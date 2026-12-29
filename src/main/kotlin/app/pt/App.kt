@@ -19,6 +19,8 @@ import app.pt.gyms.AddTrainerRequest
 import app.pt.gyms.CancelClassRequest
 import app.pt.gyms.ClassAttendanceRequest
 import app.pt.gyms.ClassService
+import app.pt.gyms.AddClassParticipantRequest
+import app.pt.gyms.UpdateClassRequest
 import app.pt.gyms.CreateClassRequest
 import app.pt.gyms.GymScheduleService
 import app.pt.gyms.GymService
@@ -345,6 +347,16 @@ class ApiServer(
             ctx.json(classes.list(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to")))
         }
         app.get("/api/classes/{id}") { ctx -> ctx.json(classes.get(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/classes/{id}") { ctx ->
+            ctx.json(classes.update(ctx.user(), ctx.uuidParam("id"), ctx.body<UpdateClassRequest>()))
+        }
+        app.get("/api/classes/{id}/candidates") { ctx -> ctx.json(classes.candidates(ctx.user(), ctx.uuidParam("id"))) }
+        app.post("/api/classes/{id}/participants") { ctx ->
+            ctx.json(classes.addParticipant(ctx.user(), ctx.uuidParam("id"), ctx.body<AddClassParticipantRequest>()))
+        }
+        app.delete("/api/classes/{id}/participants/{userId}") { ctx ->
+            ctx.json(classes.removeParticipant(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId")))
+        }
         app.post("/api/classes/{id}/join") { ctx -> ctx.json(classes.join(ctx.user(), ctx.uuidParam("id"))) }
         app.post("/api/classes/{id}/leave") { ctx -> ctx.json(classes.leave(ctx.user(), ctx.uuidParam("id"))) }
         app.post("/api/classes/{id}/cancel") { ctx ->

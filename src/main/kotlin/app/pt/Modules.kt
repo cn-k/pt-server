@@ -58,5 +58,5 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single<PushSender> { ExpoPushSender(config.expoAccessToken) }
     single { NotificationService(get(), get(), get()) }
     single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), app.pt.web.PublicPages(config.publicInfo), app.pt.web.AppVersionGate(config.minAppVersion)) }
-    single { Jobs(get(), get(), get()) }
+    single { Jobs(get(), get(), get(), get()) }
 }

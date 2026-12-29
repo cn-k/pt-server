@@ -4,6 +4,7 @@ import app.pt.db.generated.Tables.GYMS
 import app.pt.db.generated.Tables.GYM_MEMBERS
 import app.pt.db.generated.Tables.ORGANIZATIONS
 import app.pt.sessions.SessionRules
+import com.fasterxml.jackson.databind.JsonNode
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -386,5 +387,234 @@ class GymClassApiTest {
         assertEquals(204, t.delete("/api/me", g.trainer).status)
         assertEquals("cancelled", view(id, b)["status"].asText())
         assertEquals(0, t.get("/api/gyms/${g.id}", g.manager).body["trainers"].size())
+    }
+
+    // --- Haftalık tekrar, düzenleme, üyeyi elle ekleme ---
+
+    private fun iso(at: ZonedDateTime) = at.toOffsetDateTime().toString()
+
+    private fun weekly(g: Gym, at: ZonedDateTime, repeat: Map<String, Any?>, who: String = g.trainer, trainerId: String? = null) = t.post(
+        "/api/gyms/${g.id}/classes", who,
+        mapOf("title" to "Yoga", "startsAt" to iso(at), "capacity" to 10, "trainerId" to trainerId, "repeat" to repeat),
+    )
+
+    /** Salonun gelecek dersleri, eskiden yeniye (liste aralığı sınırlı olduğu için parça parça). */
+    private fun upcoming(g: Gym, who: String = g.manager, weeks: Int = 16): List<JsonNode> {
+        fun enc(z: ZonedDateTime) = URLEncoder.encode(iso(z), Charsets.UTF_8)
+        val from = t.clock.now.atZone(SessionRules.ZONE)
+        return (0 until weeks step 4).flatMap { w ->
+            t.get("/api/classes?from=${enc(from.plusWeeks(w.toLong()))}&to=${enc(from.plusWeeks(w + 4L))}", who).body.toList()
+        }.distinctBy { it["id"].asText() }.filter { it["gym"]["id"].asText() == g.id && it["status"].asText() == "scheduled" }
+    }
+
+    private fun start(c: JsonNode): ZonedDateTime = java.time.OffsetDateTime.parse(c["startsAt"].asText()).atZoneSameInstant(SessionRules.ZONE)
+
+    private fun edit(c: JsonNode, who: String, vararg changes: Pair<String, Any?>) = t.put(
+        "/api/classes/${c["id"].asText()}", who,
+        mapOf(
+            "title" to c["title"].asText(), "description" to c["description"]?.takeIf { !it.isNull }?.asText(),
+            "startsAt" to c["startsAt"].asText(), "durationMinutes" to 60, "capacity" to c["capacity"].asInt(),
+            "trainerId" to c["trainer"]["id"].asText(),
+        ) + changes,
+    )
+
+    private fun secondTrainer(g: Gym): String {
+        val email = "yedek-hoca-${g.id}@ornek.com"
+        val code = t.post("/api/gyms/${g.id}/trainer-invites", g.manager).body["code"].asText()
+        assertEquals(200, joinGym(email, code).status)
+        return email
+    }
+
+    private fun notifications(email: String): List<String> = t.database.dsl
+        .select(app.pt.db.generated.Tables.NOTIFICATION_OUTBOX.TITLE).from(app.pt.db.generated.Tables.NOTIFICATION_OUTBOX)
+        .where(app.pt.db.generated.Tables.NOTIFICATION_OUTBOX.USER_ID.eq(UUID.fromString(userId(email))))
+        .fetch(app.pt.db.generated.Tables.NOTIFICATION_OUTBOX.TITLE).filterNotNull()
+
+    private fun code(r: Response) = r.body["error"]["code"].asText()
+
+    @Test
+    fun `haftanin iki gunu tekrarlayan ders bitis tarihine kadar eklenir`() {
+        val g = gym()
+        val at = monday(19)
+        val res = weekly(g, at, mapOf("weekdays" to listOf(4), "until" to at.toLocalDate().plusWeeks(3).toString()))
+        assertEquals(201, res.status, res.body.toString())
+        assertTrue(res.body["repeats"].asBoolean())
+        assertEquals(iso(at), iso(start(res.body)))
+        // Pazartesi 4 kez; perşembe son pazartesiden sonraki haftaya taşmadığı için 3 kez.
+        val list = upcoming(g)
+        assertEquals(mapOf(DayOfWeek.MONDAY to 4, DayOfWeek.THURSDAY to 3), list.groupingBy { start(it).dayOfWeek }.eachCount())
+        assertTrue(list.all { start(it).hour == 19 })
+        assertEquals("invalid_repeat_until", code(weekly(g, at, mapOf("until" to at.toLocalDate().minusDays(1).toString()))))
+        assertEquals("invalid_weekdays", code(weekly(g, at, mapOf("weekdays" to listOf(8)))))
+    }
+
+    @Test
+    fun `hocanin dolu oldugu hafta atlanir ve bildirilir, ilk hafta doluysa ders acilmaz`() {
+        val g = gym()
+        val at = monday(9)
+        lesson(g, at.plusWeeks(1))
+        val res = weekly(g, at, mapOf("until" to at.toLocalDate().plusWeeks(2).toString()))
+        assertEquals(201, res.status, res.body.toString())
+        assertEquals(listOf(at.plusWeeks(1).toInstant()), res.body["skipped"].map { java.time.OffsetDateTime.parse(it.asText()).toInstant() })
+        assertEquals(2, upcoming(g).count { it["title"].asText() == "Yoga" })
+        assertEquals("trainer_busy", code(weekly(g, at, mapOf("until" to null))))
+        assertEquals(2, upcoming(g).count { it["title"].asText() == "Yoga" })
+    }
+
+    @Test
+    fun `suresiz seri ileriye uretilir, hoca salondan ayrilinca biter`() {
+        val g = gym()
+        val at = monday(20)
+        assertEquals(201, weekly(g, at, emptyMap()).status)
+        val before = upcoming(g, weeks = 20).size
+        t.clock.now = t.clock.now.plusSeconds(14 * 24 * 3600L)
+        t.classes.extendSeries()
+        t.classes.extendSeries()
+        val all = upcoming(g, weeks = 20)
+        assertEquals(before, all.size + 0, "iki hafta geçti, iki hafta eklendi")
+        assertEquals(all.size, all.map { it["startsAt"].asText() }.distinct().size)
+
+        // Kalan dersler tek tek iptal edilirse hoca ayrılabilir; seri de ona yeni ders üretmez.
+        all.forEach { assertEquals(200, t.post("/api/classes/${it["id"].asText()}/cancel", g.trainer).status) }
+        assertEquals(204, t.post("/api/gyms/${g.id}/leave", g.trainer, mapOf("role" to "trainer")).status)
+        t.clock.now = t.clock.now.plusSeconds(28 * 24 * 3600L)
+        t.classes.extendSeries()
+        assertEquals(0, upcoming(g).size)
+    }
+
+    @Test
+    fun `tek ders duzenlenince seri degismez, sonrakilerle duzenlenince katilanlar kalir`() {
+        val g = gym()
+        val a = student(g, "a")
+        val at = monday(18)
+        weekly(g, at, mapOf("until" to at.toLocalDate().plusWeeks(3).toString()))
+        val (w0, w1, w2, w3) = upcoming(g)
+        listOf(w1, w2, w3).forEach { assertEquals(200, join(it["id"].asText(), a).status) }
+
+        // Yalnızca ikinci hafta 20:00'ye alınır.
+        val one = edit(w1, g.trainer, "startsAt" to iso(at.plusWeeks(1).withHour(20)))
+        assertEquals(200, one.status, one.body.toString())
+        assertEquals(listOf(18, 20, 18, 18), upcoming(g).map { start(it).hour })
+        assertEquals(1, notifications(a).count { it == "Grup dersinin saati değişti" })
+
+        // İlk haftadan itibaren salı 17:00: tek başına taşınan ders yerinde kalır, adı değişir.
+        val rest = edit(w0, g.trainer, "startsAt" to iso(at.plusDays(1).withHour(17)), "title" to "Akşam yogası", "scope" to "following")
+        assertEquals(200, rest.status, rest.body.toString())
+        val now = upcoming(g).associateBy { it["id"].asText() }
+        assertEquals(
+            listOf(at.plusDays(1).withHour(17), at.plusWeeks(1).withHour(20), at.plusWeeks(2).plusDays(1).withHour(17), at.plusWeeks(3).plusDays(1).withHour(17)),
+            listOf(w0, w1, w2, w3).map { start(now.getValue(it["id"].asText())) },
+        )
+        assertTrue(now.values.all { it["title"].asText() == "Akşam yogası" })
+        assertEquals(listOf(0, 1, 1, 1), listOf(w0, w1, w2, w3).map { now.getValue(it["id"].asText())["enrolled"].asInt() })
+        assertEquals(2, notifications(a).count { it == "Grup dersinin saati değişti" }, "seri değişikliğinde tek bildirim")
+    }
+
+    @Test
+    fun `seri bir hafta ileri alininca dersler birbiriyle cakismaz ve uretim yeni duzenden surer`() {
+        val g = gym()
+        val at = monday(11)
+        weekly(g, at, emptyMap())
+        val list = upcoming(g, weeks = 20)
+        val res = edit(list[0], g.trainer, "startsAt" to iso(at.plusWeeks(1).withHour(12)), "capacity" to 7, "scope" to "following")
+        assertEquals(200, res.status, res.body.toString())
+        t.clock.now = t.clock.now.plusSeconds(21 * 24 * 3600L)
+        t.classes.extendSeries()
+        val all = upcoming(g, weeks = 20)
+        assertTrue(all.all { start(it).hour == 12 && it["capacity"].asInt() == 7 && start(it).dayOfWeek == DayOfWeek.MONDAY })
+        assertEquals(all.size, all.map { it["startsAt"].asText() }.distinct().size)
+    }
+
+    @Test
+    fun `yerine giren hoca, yetki, kontenjan ve cakisma`() {
+        val g = gym()
+        val other = secondTrainer(g)
+        val a = student(g, "a")
+        val b = student(g, "b")
+        val at = monday(15)
+        weekly(g, at, mapOf("until" to at.toLocalDate().plusWeeks(1).toString()))
+        val (w0, w1) = upcoming(g)
+        val id = w0["id"].asText()
+        join(id, a)
+        join(id, b)
+
+        assertEquals(403, edit(w0, g.trainer, "trainerId" to userId(other)).status)
+        assertEquals(403, edit(w0, a).status)
+        assertEquals("invalid_trainer", code(edit(w0, g.manager, "trainerId" to userId(a))))
+        assertEquals("capacity_below_enrolled", code(edit(w0, g.manager, "capacity" to 1)))
+        assertEquals("invalid_scope", code(edit(w0, g.manager, "scope" to "hepsi")))
+
+        val sub = edit(w0, g.manager, "trainerId" to userId(other))
+        assertEquals(200, sub.status, sub.body.toString())
+        assertEquals(userId(other), sub.body["trainer"]["id"].asText())
+        assertEquals(userId(g.trainer), view(w1["id"].asText(), g.manager)["trainer"]["id"].asText())
+        assertEquals(2, sub.body["enrolled"].asInt())
+        assertTrue("Grup dersinin hocası değişti" in notifications(a))
+        assertTrue("Sana grup dersi eklendi" in notifications(other))
+        assertTrue("Grup dersin başka hocaya verildi" in notifications(g.trainer))
+
+        // Yedek hoca ikinci hafta doluysa seri değişmez, hiçbir ders yarım kalmaz.
+        assertEquals(201, create(g, other, at.plusWeeks(1)).status)
+        val busy = edit(view(id, g.manager), g.manager, "title" to "Yeni ad", "startsAt" to iso(at.withMinute(30)), "scope" to "following")
+        assertEquals(200, busy.status, busy.body.toString())
+        val clash = edit(view(w1["id"].asText(), g.manager), g.manager, "trainerId" to userId(other), "title" to "Olmaz")
+        assertEquals("trainer_busy", code(clash))
+        assertEquals("Yeni ad", view(w1["id"].asText(), g.manager)["title"].asText())
+
+        t.clock.now = at.plusMinutes(40).toInstant()
+        assertEquals("start_in_past", code(edit(view(id, g.manager), g.manager)))
+        assertEquals("not_editable", code(edit(view(id, g.manager), g.manager, "startsAt" to iso(at.plusDays(2)))))
+    }
+
+    @Test
+    fun `serinin kalani iptal edilince onceki hafta durur ve yeni ders uretilmez`() {
+        val g = gym()
+        val a = student(g, "a")
+        val at = monday(13)
+        weekly(g, at, emptyMap())
+        val list = upcoming(g, weeks = 20)
+        list.take(3).forEach { join(it["id"].asText(), a) }
+        assertEquals(200, t.post("/api/classes/${list[1]["id"].asText()}/cancel", g.manager, mapOf("scope" to "following")).status)
+        assertEquals(listOf(list[0]["id"].asText()), upcoming(g, weeks = 20).map { it["id"].asText() })
+        assertEquals(1, notifications(a).count { it == "Grup dersi iptal edildi" })
+        t.clock.now = t.clock.now.plusSeconds(28 * 24 * 3600L)
+        t.classes.extendSeries()
+        assertEquals(0, upcoming(g, weeks = 20).size)
+    }
+
+    @Test
+    fun `uye elle eklenir ve cikarilir, hoca salonun butun uyelerini goremez`() {
+        val g = gym()
+        val a = student(g, "a")
+        val b = student(g, "b")
+        val c = student(g, "c")
+        val id = lesson(g, monday(10), capacity = 2)
+        fun add(who: String, student: String) = t.post("/api/classes/$id/participants", who, mapOf("studentId" to userId(student)))
+        fun candidates(who: String) = t.get("/api/classes/$id/candidates", who).body.map { it["id"].asText() }.toSet()
+
+        assertEquals(setOf(a, b, c).map(::userId).toSet(), candidates(g.manager))
+        assertEquals(emptySet<String>(), candidates(g.trainer))
+        assertEquals(404, add(g.trainer, a).status)
+        assertEquals(403, add(a, b).status)
+        assertEquals(403, t.get("/api/classes/$id/candidates", a).status)
+
+        assertEquals(1, add(g.manager, a).body["enrolled"].asInt())
+        assertTrue("Grup dersine eklendin" in notifications(a))
+        assertEquals("already_joined", code(add(g.manager, a)))
+        add(g.manager, b)
+        assertEquals("class_full", code(add(g.manager, c)))
+        assertEquals(404, add(g.manager, "yabanci-${g.id}@ornek.com").status)
+
+        val removed = t.delete("/api/classes/$id/participants/${userId(b)}", g.trainer)
+        assertEquals(1, removed.body["enrolled"].asInt(), removed.body.toString())
+        assertTrue("Grup dersinden çıkarıldın" in notifications(b))
+        // Daha önce dersine gelen üyeyi hoca da ekleyebilir.
+        assertEquals(setOf(userId(b)), candidates(g.trainer))
+
+        // Kapıda gelen, ders sürerken eklenir; bitince eklenemez.
+        t.clock.now = monday(10).plusMinutes(10).toInstant()
+        assertEquals(200, add(g.trainer, b).status)
+        t.clock.now = monday(12).toInstant()
+        assertEquals("class_over", code(t.delete("/api/classes/$id/participants/${userId(b)}", g.manager)))
     }
 }

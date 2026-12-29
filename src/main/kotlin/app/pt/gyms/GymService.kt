@@ -14,6 +14,7 @@ import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.USERS
+import app.pt.db.generated.tables.records.SessionsRecord
 import app.pt.notifications.NotificationService
 import app.pt.sessions.SessionStatus
 import app.pt.users.User
@@ -271,7 +272,23 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
     }
 
     /** Dersi iptal eder, katılanlara (ve iptal eden başkasıysa hocaya) haber verir. Çağıran yetkiyi kontrol etmiş olmalı. */
-    fun cancelClass(tx: DSLContext, id: UUID, byUserId: UUID, reason: String?) {
+    fun cancelClass(tx: DSLContext, id: UUID, byUserId: UUID, reason: String?) = cancelClasses(tx, listOf(id), byUserId, reason)
+
+    /** Birden fazla ders (serinin kalanı) iptal edilince herkese tek bildirim gider; ilk ders `ids`in başında olmalı. */
+    fun cancelClasses(tx: DSLContext, ids: List<UUID>, byUserId: UUID, reason: String?) {
+        val why = (if (ids.size > 1) " · sonraki haftalar da" else "") + (reason?.let { " · $it" } ?: "")
+        ids.flatMap { id -> cancelOne(tx, id, byUserId, reason).let { (session, people) -> people.map { it to session } } }
+            .distinctBy { (userId, _) -> userId }
+            .forEach { (userId, session) ->
+                NotificationService.enqueue(
+                    tx, userId, "Grup dersi iptal edildi",
+                    "${session.title} · ${NotificationService.dayTime(session.startsAt)}$why", sessionId = session.id,
+                )
+            }
+    }
+
+    /** İptal edilen ders ve haber verilecekler. */
+    private fun cancelOne(tx: DSLContext, id: UUID, byUserId: UUID, reason: String?): Pair<SessionsRecord, List<UUID>> {
         val session = tx.selectFrom(SESSIONS).where(SESSIONS.ID.eq(id)).forUpdate().fetchSingle()
         if (session.status != SessionStatus.SCHEDULED || !session.startsAt.toInstant().isAfter(clock.instant())) {
             throw conflict("not_cancellable", "Başlamış veya iptal edilmiş bir ders iptal edilemez")
@@ -290,13 +307,7 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
             .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
             .returning(SESSION_PARTICIPANTS.STUDENT_ID)
             .fetch(SESSION_PARTICIPANTS.STUDENT_ID)
-        val why = reason?.let { " · $it" } ?: ""
-        (students + session.trainerId).filter { it != byUserId }.distinct().forEach {
-            NotificationService.enqueue(
-                tx, it, "Grup dersi iptal edildi",
-                "${session.title} · ${NotificationService.dayTime(session.startsAt)}$why", sessionId = id,
-            )
-        }
+        return session to (students + session.trainerId).filter { it != byUserId }.distinct()
     }
 
     fun requireMember(me: User, gymId: UUID): GymView =
