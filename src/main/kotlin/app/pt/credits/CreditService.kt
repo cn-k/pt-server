@@ -48,6 +48,10 @@ object LedgerKind {
     const val RELEASE = "release"
     const val BURN = "burn"
     const val ADJUST = "adjust"
+
+    /** Ödeme işareti konuldu / kaldırıldı; hakka etkisi yoktur. */
+    const val PAID = "paid"
+    const val UNPAID = "unpaid"
 }
 
 /**
@@ -177,6 +181,8 @@ data class LedgerEntryView(
     val sessionId: UUID?,
     val sessionStartsAt: OffsetDateTime?,
     val createdAt: OffsetDateTime,
+    /** Ödemeyi ya da düzeltmeyi yapan kişi. Yalnızca paketi yönetene verilir; eski ödemelerde bilinmez. */
+    val actor: String? = null,
 )
 
 data class CreditSummary(
@@ -519,18 +525,26 @@ class CreditService(
             .fetchSet(RELATIONSHIPS.ID)
     }
 
-    /** Bir paketin tüm hak hareketleri, eskiden yeniye. */
+    /**
+     * Bir paketin hak ve ödeme hareketleri, eskiden yeniye. Aktarılan pakette ödeme hareketleri ilk satılan pakettendir.
+     * Salonun sattığı paketi o salonun yöneticisi de görür.
+     */
     fun packageHistory(me: User, packageId: UUID): List<LedgerEntryView> {
         val pkg = dsl.selectFrom(PACKAGES).where(PACKAGES.ID.eq(packageId)).fetchOne() ?: throw notFound("Paket bulunamadı")
-        loadForParty(me, pkg.relationshipId)
-        return ledgerViews(PACKAGES.ID.eq(pkg.id), newestFirst = false, limit = Int.MAX_VALUE)
+        val gymId = pkg.gymId
+        val owner = if (gymId != null && GymPackages.isManager(dsl, me.id, gymId)) true
+        else loadForParty(me, pkg.relationshipId).trainerId == me.id && gymId == null
+        val payments = pkg.originId?.let { PACKAGES.ID.eq(it).and(PACKAGE_LEDGER.KIND.`in`(LedgerKind.PAID, LedgerKind.UNPAID)) }
+        val filter = PACKAGES.ID.eq(pkg.id)
+        return ledgerViews(if (payments == null) filter else filter.or(payments), newestFirst = false, limit = Int.MAX_VALUE, actors = owner)
     }
 
-    private fun ledgerViews(filter: Condition, newestFirst: Boolean, limit: Int): List<LedgerEntryView> =
-        dsl.select(PACKAGE_LEDGER.asterisk(), SESSIONS.STARTS_AT)
+    private fun ledgerViews(filter: Condition, newestFirst: Boolean, limit: Int, actors: Boolean = false): List<LedgerEntryView> =
+        dsl.select(PACKAGE_LEDGER.asterisk(), SESSIONS.STARTS_AT, USERS.DISPLAY_NAME)
             .from(PACKAGE_LEDGER)
             .join(PACKAGES).on(PACKAGES.ID.eq(PACKAGE_LEDGER.PACKAGE_ID))
             .leftJoin(SESSIONS).on(SESSIONS.ID.eq(PACKAGE_LEDGER.SESSION_ID))
+            .leftJoin(USERS).on(USERS.ID.eq(PACKAGE_LEDGER.CREATED_BY))
             .where(filter)
             .orderBy(if (newestFirst) PACKAGE_LEDGER.CREATED_AT.desc() else PACKAGE_LEDGER.CREATED_AT.asc(), PACKAGE_LEDGER.ID)
             .limit(limit)
@@ -545,6 +559,7 @@ class CreditService(
                     sessionId = e.sessionId,
                     sessionStartsAt = r.get(SESSIONS.STARTS_AT)?.atZoneSameInstant(zone)?.toOffsetDateTime(),
                     createdAt = e.createdAt,
+                    actor = r.get(USERS.DISPLAY_NAME).takeIf { actors && e.kind in MANUAL },
                 )
             }
 
@@ -588,8 +603,9 @@ class CreditService(
             if (gymId != null && seller == null) {
                 throw conflict("trainer_sells_packages", "Bu hocanın paketlerini hoca giriyor. Hocanın sayfasından değiştirebilirsiniz.")
             }
+            val id = UUID.randomUUID()
             tx.insertInto(PACKAGES)
-                .set(PACKAGES.ID, UUID.randomUUID())
+                .set(PACKAGES.ID, id)
                 .set(PACKAGES.RELATIONSHIP_ID, rel.id)
                 .set(PACKAGES.TOTAL_CREDITS, credits)
                 .set(PACKAGES.EXPIRES_ON, body.expiresOn)
@@ -601,6 +617,7 @@ class CreditService(
                 .set(PACKAGES.GYM_ID, gymId)
                 .set(PACKAGES.CREATED_BY, me.id)
                 .execute()
+            if (body.paid == true) ledger(tx, id, null, LedgerKind.PAID, 0, null, me.id)
             allocateLocked(tx, rel.id, me.id)
         }
     }
@@ -665,11 +682,13 @@ class CreditService(
         val pkg = edited.originId?.let { id -> dsl.selectFrom(PACKAGES).where(PACKAGES.ID.eq(id)).fetchSingle() } ?: edited
         val paid = body.paid ?: throw badRequest("invalid_body", "paid alanı gerekli")
         // Zaten ödenmiş pakette ilk ödeme zamanı korunur.
-        if (paid != (pkg.paidAt != null)) {
-            dsl.update(PACKAGES)
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val changed = tx.update(PACKAGES)
                 .set(PACKAGES.PAID_AT, if (paid) now() else null)
-                .where(PACKAGES.ID.eq(pkg.id))
+                .where(PACKAGES.ID.eq(pkg.id)).and(if (paid) PACKAGES.PAID_AT.isNull else PACKAGES.PAID_AT.isNotNull)
                 .execute()
+            if (changed > 0) ledger(tx, pkg.id, null, if (paid) LedgerKind.PAID else LedgerKind.UNPAID, 0, null, me.id)
         }
         return summaryForParty(me, rel)
     }
@@ -1036,6 +1055,8 @@ class CreditService(
         const val MAX_CANCEL_WINDOW_HOURS = 168
         const val MAX_PACKAGE_CREDITS = 500
         const val HISTORY_LIMIT = 100
+        /** Birinin elle yaptığı hareketler. */
+        private val MANUAL = listOf(LedgerKind.ADJUST, LedgerKind.PAID, LedgerKind.UNPAID)
         /** Derse katılmayan katılımcı durumları. */
         private val ABSENT = listOf("cancelled", "no_show", "invited")
         private const val STATUS_SCHEDULED = "scheduled"

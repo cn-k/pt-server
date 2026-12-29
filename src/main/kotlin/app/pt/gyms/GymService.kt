@@ -431,18 +431,44 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         val role = body.role
         if (role == null || role !in gym.roles) throw badRequest("invalid_role", "Bu salonda böyle bir rolünüz yok")
         if (role == GymRole.MANAGER) throw conflict("manager_cannot_leave", "Yönetici salondan ayrılamaz")
-        removeRole(gymId, me.id, role)
+        removeRole(gymId, me.id, role) { tx ->
+            notifyLeft(tx, gymId, me.id, role, "salondan ayrıldı")
+        }
     }
 
     /** Yönetici hocayı ya da öğrenciyi salondan çıkarır. */
     fun removeMember(me: User, gymId: UUID, userId: UUID, role: String?) {
         requireManager(me, gymId)
         if (role != GymRole.TRAINER && role != GymRole.STUDENT) throw badRequest("invalid_role", "Rol geçersiz")
-        removeRole(gymId, userId, role)
+        val gym = requireMember(me, gymId)
+        removeRole(gymId, userId, role) { tx ->
+            if (userId != me.id) {
+                val (title, body) = if (role == GymRole.TRAINER) {
+                    "Artık ${gym.name} hocası değilsin" to "Yönetici seni salondan çıkardı. Öğrencilerinle çalışman sürüyor."
+                } else {
+                    "${gym.name} üyeliğin bitti" to "Yönetici üyeliğini sonlandırdı. Bilgi için salonla görüşebilirsin."
+                }
+                NotificationService.enqueue(tx, userId, title, body)
+            }
+        }
+    }
+
+    /** Şubenin diğer yöneticilerine haber verir. Hocanın ayrılması telefona da gider, üyeninki yalnızca listede görünür. */
+    private fun notifyLeft(tx: DSLContext, gymId: UUID, userId: UUID, role: String, what: String) {
+        val name = NotificationService.nameOf(tx, userId)
+        val gym = tx.select(GYMS.NAME).from(GYMS).where(GYMS.ID.eq(gymId)).and(GYMS.CLOSED_AT.isNull).fetchOne(GYMS.NAME) ?: return
+        val who = if (role == GymRole.TRAINER) "Hoca" else "Üye"
+        tx.select(GYM_MEMBERS.USER_ID).from(GYM_MEMBERS)
+            .where(GYM_MEMBERS.GYM_ID.eq(gymId)).and(GYM_MEMBERS.ROLE.eq(GymRole.MANAGER)).and(GYM_MEMBERS.USER_ID.ne(userId))
+            .fetch(GYM_MEMBERS.USER_ID)
+            .forEach { NotificationService.enqueue(tx, it!!, "$name $what", "$who · $gym", push = role == GymRole.TRAINER, forManager = true) }
     }
 
     /** Hesap silinirken: üyelikler biter, verdiği gelecek açık dersler iptal olur, katılacağı derslerden çıkar. */
     fun removeForDeletion(tx: DSLContext, userId: UUID) {
+        rolesByGym(userId, tx).forEach { (gymId, roles) ->
+            (roles - GymRole.MANAGER).forEach { notifyLeft(tx, gymId, userId, it, "hesabını sildi") }
+        }
         GymLinks.clear(tx, RELATIONSHIPS.TRAINER_ID.eq(userId).or(RELATIONSHIPS.STUDENT_ID.eq(userId)))
         leaveClasses(tx, userId, gymId = null)
         val led = tx.select(SESSIONS.ID).from(SESSIONS)
@@ -557,9 +583,10 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         return organizationId
     }
 
-    private fun removeRole(gymId: UUID, userId: UUID, role: String) = dsl.transaction { cfg ->
+    private fun removeRole(gymId: UUID, userId: UUID, role: String, after: (DSLContext) -> Unit) = dsl.transaction { cfg ->
         GymLinks.lock(cfg.dsl())
         removeRole(cfg.dsl(), gymId, userId, role)
+        after(cfg.dsl())
     }
 
     /** Çağıran önce [GymLinks.lock] almış olmalı. */

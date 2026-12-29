@@ -420,4 +420,83 @@ class GymPackageApiTest {
         assertEquals(200, setGym(s.rel, s.trainer, private = true).status)
         assertTrue(visits(s.trainer).body["classes"].isNull)
     }
+
+    private fun history(id: String, who: String) = t.get("/api/packages/$id/history", who)
+    private fun payments(id: String, who: String) = history(id, who).body
+        .filter { it["kind"].asText() in listOf("paid", "unpaid") }
+        .map { it["kind"].asText() to it["actor"].takeIf { a -> !a.isNull }?.asText() }
+
+    @Test
+    fun `odemeyi kimin aldigi ve geri aldigi gecmiste kalir, adini yalnizca yonetici gorur`() {
+        val s = setup()
+        assertEquals(204, sell(s, pkg + ("paid" to true)).status)
+        val id = work(s)["packages"][0]["id"].asText()
+        val name = t.get("/api/me", s.g.manager).body["displayName"].asText()
+        fun pay(paid: Boolean) {
+            t.clock.now = t.clock.now.plusSeconds(60)
+            assertEquals(204, t.put("/api/packages/$id/payment", s.g.manager, mapOf("paid" to paid)).status)
+        }
+        pay(true) // zaten ödenmiş: yeni kayıt oluşmaz
+        pay(false)
+        pay(true)
+
+        assertEquals(listOf("paid" to name, "unpaid" to name, "paid" to name), payments(id, s.g.manager))
+        assertEquals(listOf("paid" to null, "unpaid" to null, "paid" to null), payments(id, s.trainer))
+        assertEquals(3, payments(id, s.student).size)
+        assertEquals(10, credits(s.rel, s.student)["remaining"].asInt())
+        assertEquals(404, history(id, gym().manager).status)
+
+        // Hocanın kendi paketinin geçmişini yönetici açamaz.
+        assertEquals(204, packagesBy(s.g, "trainer").status)
+        assertEquals(201, t.post("/api/relationships/${s.rel}/packages", s.trainer, pkg + ("paid" to true)).status)
+        val own = credits(s.rel, s.trainer)["packages"].single { it["gym"].isNull }["id"].asText()
+        assertEquals(404, history(own, s.g.manager).status)
+        assertEquals(1, payments(own, s.trainer).count { it.second != null })
+    }
+
+    @Test
+    fun `aktarilan pakette odeme gecmisi ilk paketten gelir`() {
+        val s = setup()
+        val (_, other) = secondTrainer(s)
+        assertEquals(204, sell(s).status)
+        val old = work(s)["packages"][0]["id"].asText()
+        val moved = t.post("/api/packages/$old/transfer", s.g.manager, mapOf("relationshipId" to other))
+        assertEquals(204, moved.status, moved.body.toString())
+        val new = work(s, other)["packages"].single { it["transferred"].asBoolean() }["id"].asText()
+        assertEquals(204, t.put("/api/packages/$new/payment", s.g.manager, mapOf("paid" to true)).status)
+        assertEquals(listOf("paid"), payments(new, s.g.manager).map { it.first })
+        assertEquals(listOf("paid"), payments(old, s.g.manager).map { it.first })
+    }
+
+    private fun managerInbox(who: String) = t.get("/api/me/notifications?profile=manager", who).body.map { it["title"].asText() }
+    private fun pushed(who: String, title: String) = t.database.dsl.fetchExists(
+        NOTIFICATION_OUTBOX,
+        NOTIFICATION_OUTBOX.USER_ID.eq(UUID.fromString(userId(who))).and(NOTIFICATION_OUTBOX.TITLE.eq(title)).and(NOTIFICATION_OUTBOX.SENT_AT.isNull),
+    )
+
+    @Test
+    fun `ayrilani yonetici, cikarilani kendisi ogrenir`() {
+        val s = setup()
+        fun nameOf(who: String) = t.get("/api/me", who).body["displayName"].asText()
+        assertEquals(204, t.post("/api/gyms/${s.g.id}/leave", s.student, mapOf("role" to "student")).status)
+        assertEquals(204, t.post("/api/gyms/${s.g.id}/leave", s.trainer, mapOf("role" to "trainer")).status)
+        val (studentLeft, trainerLeft) = "${nameOf(s.student)} salondan ayrıldı" to "${nameOf(s.trainer)} salondan ayrıldı"
+        assertTrue(managerInbox(s.g.manager).containsAll(listOf(studentLeft, trainerLeft)))
+        assertTrue(pushed(s.g.manager, trainerLeft))
+        assertTrue(!pushed(s.g.manager, studentLeft))
+
+        val (tr, st) = trainer() to student()
+        joinGym(tr, t.post("/api/gyms/${s.g.id}/trainer-invites", s.g.manager).body["code"].asText())
+        joinGym(st, s.g.studentCode)
+        assertEquals(204, t.delete("/api/gyms/${s.g.id}/members/${userId(tr)}?role=trainer", s.g.manager).status)
+        assertEquals(204, t.delete("/api/gyms/${s.g.id}/members/${userId(st)}?role=student", s.g.manager).status)
+        assertEquals(1, titles(tr).count { it == "Artık ${s.g.name} hocası değilsin" })
+        assertEquals(1, titles(st).count { it == "${s.g.name} üyeliğin bitti" })
+
+        val gone = student()
+        joinGym(gone, s.g.studentCode)
+        val title = "${nameOf(gone)} hesabını sildi"
+        assertEquals(204, t.delete("/api/me", gone).status)
+        assertTrue(title in managerInbox(s.g.manager))
+    }
 }

@@ -72,6 +72,8 @@ BEGIN
                         INSERT INTO packages (id, relationship_id, total_credits, status, created_at, price, paid_at, gym_id, created_by)
                             VALUES (pkg, rel, 10, 'active', least(at, now()), 9000 + 500 * (t % 4), CASE WHEN i % 5 = 0 AND n > 0 THEN NULL ELSE least(at, now()) END,
                                 CASE WHEN t % 2 = 0 AND NOT is_private THEN gym END, CASE WHEN t % 2 = 0 AND NOT is_private THEN manager ELSE trainers[t] END);
+                        INSERT INTO package_ledger (id, package_id, kind, amount, created_at, created_by)
+                            SELECT gen_random_uuid(), id, 'paid', 0, paid_at, created_by FROM packages WHERE id = pkg AND paid_at IS NOT NULL;
                     END IF;
                     n := n + 1;
                 END IF;
