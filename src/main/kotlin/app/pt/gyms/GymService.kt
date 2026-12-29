@@ -19,12 +19,14 @@ import app.pt.notifications.NotificationService
 import app.pt.sessions.SessionStatus
 import app.pt.users.User
 import app.pt.users.UserRef
+import app.pt.users.parsePhone
 import app.pt.users.requireCanInvite
 import org.jooq.DSLContext
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Duration
 import java.time.OffsetDateTime
+import java.util.Locale
 import java.util.UUID
 
 object GymRole {
@@ -34,7 +36,14 @@ object GymRole {
 }
 
 /** roles: bu kişinin şubedeki rolleri (manager, trainer, student); birden fazla olabilir. */
-data class GymView(val id: UUID, val name: String, val organizationName: String?, val roles: List<String>)
+data class GymView(
+    val id: UUID,
+    val name: String,
+    val organizationName: String?,
+    val roles: List<String>,
+    val address: String?,
+    val phone: String?,
+)
 
 /**
  * Yönetici ve hocanın gördüğü şube ayrıntısı. Öğrenci listesi ve öğrenci kodu dışındaki işlemler yöneticiye aittir;
@@ -55,9 +64,20 @@ data class GymDetail(
     val packagesBy: String,
     /** Hoca -> o hocanın paketlerini kim girer (şube ayarından farklıysa istisnadır); hocaya boş. */
     val packagesByTrainer: Map<UUID, String>,
+    /** Hoca -> iletişim bilgisi; hocaya boş. */
+    val trainerContacts: Map<UUID, ContactView>,
 )
 
-data class JoinGymRequest(val code: String?)
+data class ContactView(val phone: String?, val email: String?)
+
+/** phone: salonla paylaşılacak telefon, profile de yazılır. Profilde telefon varsa gönderilmeyebilir. */
+data class JoinGymRequest(val code: String?, val phone: String? = null)
+
+/** Şube bilgileri; ad ve telefon zorunlu, adres isteğe bağlı. */
+data class GymInfoRequest(val name: String?, val address: String? = null, val phone: String?)
+
+/** fromGymId: aynı kurumda, bu kişinin yönettiği şube. */
+data class CreateGymRequest(val fromGymId: UUID?, val name: String?, val address: String? = null, val phone: String?)
 
 /** Davetin oluşturulduğu şubeye ek olarak hocanın bağlanacağı şubeler. */
 data class InviteTrainerRequest(val otherGymIds: List<UUID>?)
@@ -75,7 +95,8 @@ data class PackagesByRequest(val by: String?)
 data class LeaveGymRequest(val role: String?)
 
 /**
- * Salon (şube) üyeliği. Kurumu, şubeyi ve ilk yöneticiyi platform sahibi oluşturur (scripts/create-gym.sql).
+ * Salon (şube) üyeliği. Kurumu, ilk şubeyi ve yöneticiyi platform sahibi oluşturur (scripts/create-gym.sql);
+ * yönetici sonraki şubeleri kendisi açar ([create]).
  * Yönetici hocayı tek kullanımlık kodla bir ya da birden fazla şubesine ekler, öğrenci şubenin ortak koduyla üye olur.
  * Hoca ve öğrencisi aynı şubedeyse çalışmaları yöneticiye görünür olur ([GymLinks]).
  */
@@ -85,11 +106,11 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
     fun list(me: User): List<GymView> {
         val roles = rolesByGym(me.id)
         if (roles.isEmpty()) return emptyList()
-        return dsl.select(GYMS.ID, GYMS.NAME, ORGANIZATIONS.NAME).from(GYMS)
+        return dsl.select(GYMS.ID, GYMS.NAME, ORGANIZATIONS.NAME, GYMS.ADDRESS, GYMS.PHONE).from(GYMS)
             .leftJoin(ORGANIZATIONS).on(ORGANIZATIONS.ID.eq(GYMS.ORGANIZATION_ID))
             .where(GYMS.ID.`in`(roles.keys))
             .orderBy(GYMS.NAME)
-            .fetch { GymView(it.value1(), it.value2(), it.value3(), roles.getValue(it.value1())) }
+            .fetch { GymView(it.value1(), it.value2(), it.value3(), roles.getValue(it.value1()), it.value4(), it.value5()) }
     }
 
     fun detail(me: User, gymId: UUID): GymDetail {
@@ -114,8 +135,84 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
             otherTrainers = trainersOf(branches.map { it.id } - gymId) - trainers.toSet(),
             packagesBy = dsl.select(GYMS.PACKAGES_BY).from(GYMS).where(GYMS.ID.eq(gymId)).fetchSingle(GYMS.PACKAGES_BY)!!,
             packagesByTrainer = if (isManager) GymPackages.byTrainer(dsl, gymId) else emptyMap(),
+            trainerContacts = if (isManager) trainerContacts(gymId) else emptyMap(),
         )
     }
+
+    /** Yönetici, yönettiği bir şubeyle aynı kuruma yeni şube açar ve onun yöneticisi olur; paket ayarı o şubeden gelir. */
+    fun create(me: User, body: CreateGymRequest): GymView {
+        val from = body.fromGymId ?: throw badRequest("invalid_body", "fromGymId gerekli")
+        requireManager(me, from)
+        requireCanInvite(me)
+        val info = gymInfo(body.name, body.address, body.phone)
+        val id = UUID.randomUUID()
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val source = tx.selectFrom(GYMS).where(GYMS.ID.eq(from)).fetchSingle()
+            val organizationId = source.organizationId ?: throw conflict("no_organization", "Bu salonun kurumu yok, yeni şube açılamaz")
+            requireFreeName(tx, organizationId, info.name, except = null)
+            if (tx.fetchCount(GYMS, GYMS.ORGANIZATION_ID.eq(organizationId)) >= MAX_BRANCHES) {
+                throw conflict("too_many_branches", "Bir kurumda en fazla $MAX_BRANCHES şube olabilir")
+            }
+            tx.insertInto(GYMS)
+                .set(GYMS.ID, id)
+                .set(GYMS.ORGANIZATION_ID, organizationId)
+                .set(GYMS.NAME, info.name)
+                .set(GYMS.ADDRESS, info.address)
+                .set(GYMS.PHONE, info.phone)
+                .set(GYMS.PACKAGES_BY, source.packagesBy)
+                .execute()
+            tx.insertInto(GYM_MEMBERS)
+                .set(GYM_MEMBERS.GYM_ID, id)
+                .set(GYM_MEMBERS.USER_ID, me.id)
+                .set(GYM_MEMBERS.ROLE, GymRole.MANAGER)
+                .execute()
+        }
+        return requireMember(me, id)
+    }
+
+    fun update(me: User, gymId: UUID, body: GymInfoRequest): GymView {
+        requireManager(me, gymId)
+        val info = gymInfo(body.name, body.address, body.phone)
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val organizationId = tx.select(GYMS.ORGANIZATION_ID).from(GYMS).where(GYMS.ID.eq(gymId)).fetchSingle(GYMS.ORGANIZATION_ID)
+            if (organizationId != null) requireFreeName(tx, organizationId, info.name, except = gymId)
+            tx.update(GYMS)
+                .set(GYMS.NAME, info.name)
+                .set(GYMS.ADDRESS, info.address)
+                .set(GYMS.PHONE, info.phone)
+                .where(GYMS.ID.eq(gymId))
+                .execute()
+        }
+        return requireMember(me, gymId)
+    }
+
+    private class GymInfo(val name: String, val address: String?, val phone: String)
+
+    private fun gymInfo(name: String?, address: String?, phone: String?): GymInfo {
+        val cleanName = name?.trim().orEmpty()
+        if (cleanName.isEmpty() || cleanName.length > 100) throw badRequest("invalid_name", "Şube adı 1 ile 100 karakter arasında olmalı")
+        val cleanAddress = address?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanAddress != null && cleanAddress.length > 500) throw badRequest("invalid_address", "Adres en fazla 500 karakter olabilir")
+        val cleanPhone = parsePhone(phone) ?: throw badRequest("phone_required", "Şubenin telefonunu girin")
+        return GymInfo(cleanName, cleanAddress, cleanPhone)
+    }
+
+    /** Aynı kurumda aynı adlı iki şube olmaz; kurum satırı kilitlenir ki eş zamanlı iki kayıt sıraya girsin. */
+    private fun requireFreeName(tx: DSLContext, organizationId: UUID, name: String, except: UUID?) {
+        tx.select(ORGANIZATIONS.ID).from(ORGANIZATIONS).where(ORGANIZATIONS.ID.eq(organizationId)).forUpdate().fetch()
+        val key = name.lowercase(TURKISH)
+        val taken = tx.select(GYMS.ID, GYMS.NAME).from(GYMS).where(GYMS.ORGANIZATION_ID.eq(organizationId)).fetch()
+            .any { it.value1() != except && it.value2().trim().lowercase(TURKISH) == key }
+        if (taken) throw conflict("name_taken", "Bu adla bir şubeniz zaten var")
+    }
+
+    private fun trainerContacts(gymId: UUID): Map<UUID, ContactView> =
+        dsl.select(USERS.ID, USERS.PHONE, USERS.EMAIL).from(GYM_MEMBERS)
+            .join(USERS).on(USERS.ID.eq(GYM_MEMBERS.USER_ID))
+            .where(GYM_MEMBERS.GYM_ID.eq(gymId)).and(GYM_MEMBERS.ROLE.eq(GymRole.TRAINER))
+            .fetch().associate { it.value1() to ContactView(it.value2(), it.value3()) }
 
     /** Şubede yeni paketleri kimin gireceği; istisna yapılan hocalar etkilenmez, var olan paketlerin sahibi değişmez. */
     fun setPackagesBy(me: User, gymId: UUID, body: PackagesByRequest) = changePackagesBy(me, gymId, body) { tx, by ->
@@ -213,10 +310,11 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         return GymInviteView(code, null)
     }
 
-    /** Bağlanılan şubeleri döndürür; hoca kodu birden fazla şube için olabilir. */
+    /** Bağlanılan şubeleri döndürür; hoca kodu birden fazla şube için olabilir. Telefon zorunludur, salon yönetimi görür. */
     fun join(me: User, body: JoinGymRequest): List<GymView> {
         val code = body.code?.trim()?.uppercase()?.takeIf { it.length == CODE_LENGTH }
             ?: throw badRequest("invalid_code", "Salon kodu $CODE_LENGTH karakter olmalı")
+        val phone = parsePhone(body.phone)
         val joined = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
             GymLinks.lock(tx)
@@ -244,6 +342,9 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
                     .where(GYM_INVITES.ID.eq(invite.id))
                     .execute()
             }
+            val saved = tx.select(USERS.PHONE).from(USERS).where(USERS.ID.eq(me.id)).forUpdate().fetchSingle(USERS.PHONE)
+            if (phone == null && saved == null) throw badRequest("phone_required", "Salona bağlanmak için telefon numaranızı girin")
+            if (phone != null) tx.update(USERS).set(USERS.PHONE, phone).where(USERS.ID.eq(me.id)).execute()
             GymLinks.linkUser(tx, me.id, now())
             added
         }
@@ -474,6 +575,8 @@ class GymService(private val dsl: DSLContext, private val clock: Clock = Clock.s
         /** Hoca davet kodu 6 karakter; karışmasın diye salon kodu 8. */
         const val CODE_LENGTH = 8
         private const val ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+        private const val MAX_BRANCHES = 50
+        private val TURKISH = Locale.of("tr")
         private val TRAINER_INVITE_VALIDITY: Duration = Duration.ofDays(7)
     }
 }

@@ -85,7 +85,9 @@ data class RelationshipVisits(val lessons: List<GymVisitView>, val classes: List
 
 data class GymStudentDetail(
     val student: GymStudentView,
+    /** Telefon ve e-posta salondan ayrılmış üyede boştur. */
     val phone: String?,
+    val email: String?,
     /** Bu ay geldiği dersler. */
     val attendedThisMonth: Int,
     val attended: Int,
@@ -217,9 +219,11 @@ class GymScheduleService(
         val all = lessons + classes
         val attended = all.filter { it.status == ATTENDED }
         val month = YearMonth.now(clock.withZone(zone))
+        val contact = if (view.former) null else dsl.select(USERS.PHONE, USERS.EMAIL).from(USERS).where(USERS.ID.eq(studentId)).fetchOne()
         return GymStudentDetail(
             student = view,
-            phone = if (view.former) null else dsl.select(USERS.PHONE).from(USERS).where(USERS.ID.eq(studentId)).fetchOne(USERS.PHONE),
+            phone = contact?.value1(),
+            email = contact?.value2(),
             attendedThisMonth = attended.count { YearMonth.from(it.startsAt) == month },
             attended = attended.size,
             noShow = all.count { it.status == NO_SHOW },

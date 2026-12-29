@@ -75,7 +75,7 @@ class GymClassApiTest {
         return "$id"
     }
 
-    private fun joinGym(email: String, code: String) = t.post("/api/gyms/join", email, mapOf("code" to code))
+    private fun joinGym(email: String, code: String) = t.post("/api/gyms/join", email, mapOf("code" to code, "phone" to "+90 532 000 00 00"))
 
     private fun student(g: Gym, name: String): String {
         val email = "uye-$name-${g.id}@ornek.com"

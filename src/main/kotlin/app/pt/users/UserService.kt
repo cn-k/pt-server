@@ -10,6 +10,8 @@ import app.pt.auth.Principal
 import app.pt.db.generated.Tables.BODY_MEASUREMENTS
 import app.pt.db.generated.Tables.PARQ_RESPONSES
 import app.pt.db.generated.Tables.FEEDBACK
+import app.pt.db.generated.Tables.GYM_MEMBERS
+import app.pt.db.generated.Tables.GYM_STUDENTS
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.UsersRecord
 import org.jooq.DSLContext
@@ -78,6 +80,15 @@ data class FeedbackRequest(val message: String?, val appVersion: String? = null,
 
 val GENDERS = setOf("female", "male", "other")
 private val PHONE_PATTERN = Regex("^\\+?[0-9 ()-]{7,20}$")
+
+/** Boşsa null, biçimi yanlışsa 400. */
+fun parsePhone(text: String?): String? {
+    val phone = text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (phone.length > 20 || phone.count { it.isDigit() } < 7 || !PHONE_PATTERN.matches(phone)) {
+        throw badRequest("invalid_phone", "Geçerli bir telefon numarası girin")
+    }
+    return phone
+}
 
 /**
  * `linkDevAccounts`: geliştirme ortamında Firebase'e geçerken, aynı e-postalı "dev-" hesabı yeni Firebase hesabına bağlanır
@@ -165,10 +176,10 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
             in GENDERS -> v
             else -> throw badRequest("invalid_gender", "Cinsiyet 'female', 'male' veya 'other' olmalı")
         }
-        val phone = when (val v = r.phone?.trim()) {
-            null -> user.phone
-            "" -> null
-            else -> if (PHONE_PATTERN.matches(v)) v else throw badRequest("invalid_phone", "Geçerli bir telefon numarası girin")
+        val phone = if (r.phone == null) user.phone else parsePhone(r.phone)
+        // Telefonu hiç olmayan eski üyeler profilini kaydedebilsin diye yalnızca silme engellenir.
+        if (phone == null && user.phone != null && belongsToGym(user.id)) {
+            throw conflict("phone_required", "Bir salona bağlıyken telefon silinemez, değiştirebilirsiniz")
         }
         val healthConsentAt = when (r.healthDataConsent) {
             null -> null
@@ -196,6 +207,11 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
             withConsent.where(USERS.ID.eq(user.id)).returning().fetchSingle().toUser()
         }
     }
+
+    /** Bir salonun üyesi ya da hocası mı; bunların telefonunu salon yönetimi görür. */
+    private fun belongsToGym(userId: UUID): Boolean =
+        dsl.fetchExists(GYM_STUDENTS, GYM_STUDENTS.STUDENT_ID.eq(userId)) ||
+            dsl.fetchExists(GYM_MEMBERS, GYM_MEMBERS.USER_ID.eq(userId).and(GYM_MEMBERS.ROLE.eq("trainer")))
 
     /** Gizlilik politikası ve aydınlatma metninin bu sürümünü onaylar. */
     fun acceptPrivacy(user: User, body: PrivacyConsentRequest): User {

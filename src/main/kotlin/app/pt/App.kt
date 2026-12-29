@@ -23,6 +23,8 @@ import app.pt.gyms.ClassService
 import app.pt.gyms.AddClassParticipantRequest
 import app.pt.gyms.UpdateClassRequest
 import app.pt.gyms.CreateClassRequest
+import app.pt.gyms.CreateGymRequest
+import app.pt.gyms.GymInfoRequest
 import app.pt.gyms.GymReportService
 import app.pt.gyms.GymScheduleService
 import app.pt.gyms.GymService
@@ -337,6 +339,7 @@ class ApiServer(
         }
 
         app.get("/api/gyms") { ctx -> ctx.json(gyms.list(ctx.user())) }
+        app.post("/api/gyms") { ctx -> ctx.status(201).json(gyms.create(ctx.user(), ctx.body<CreateGymRequest>())) }
         app.post("/api/gyms/join") { ctx -> ctx.json(gyms.join(ctx.user(), ctx.body<JoinGymRequest>())) }
         app.put("/api/gyms/teaching") { ctx -> ctx.json(gyms.setTeaching(ctx.user(), ctx.body<TeachingRequest>())) }
         app.get("/api/gym-schedule") { ctx ->
@@ -352,6 +355,7 @@ class ApiServer(
             ctx.json(gymSchedule.student(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("userId")))
         }
         app.get("/api/gyms/{id}") { ctx -> ctx.json(gyms.detail(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/gyms/{id}") { ctx -> ctx.json(gyms.update(ctx.user(), ctx.uuidParam("id"), ctx.body<GymInfoRequest>())) }
         app.post("/api/gyms/{id}/leave") { ctx ->
             gyms.leave(ctx.user(), ctx.uuidParam("id"), ctx.body<LeaveGymRequest>())
             ctx.status(204)

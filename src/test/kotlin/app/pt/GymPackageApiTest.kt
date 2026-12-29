@@ -66,7 +66,7 @@ class GymPackageApiTest {
     private fun student() = "paket-ogrenci${++counter}@ornek.com"
 
     private fun joinGym(who: String, code: String) {
-        val r = t.post("/api/gyms/join", who, mapOf("code" to code))
+        val r = t.post("/api/gyms/join", who, mapOf("code" to code, "phone" to "+90 532 000 00 00"))
         assertEquals(200, r.status, r.body.toString())
     }
 
