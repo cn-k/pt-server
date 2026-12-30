@@ -82,6 +82,13 @@ class PersonalWorkoutApiTest {
         assertEquals("not_started", code(t.put("$url/exercises/$e/sets/1", s, mapOf("seconds" to 60))))
         val moved = t.put(url, s, at("2027-01-05T08:00:00+03:00"))
         assertEquals(200, moved.status, moved.body.toString())
+        // Süre verilmezse 1 saat; taşırken verilmezse değişmez.
+        assertEquals(60, moved.body["durationMinutes"].asInt())
+        assertEquals("invalid_duration", code(t.put(url, s, at("2027-01-05T08:00:00+03:00") + mapOf("durationMinutes" to 0))))
+        val longer = t.put(url, s, at("2027-01-05T08:00:00+03:00") + mapOf("durationMinutes" to 90)).body
+        assertEquals(OffsetDateTime.parse("2027-01-05T09:30:00+03:00").toInstant(), OffsetDateTime.parse(longer["endsAt"].asText()).toInstant())
+        assertEquals(90, t.put(url, s, at("2027-01-05T08:30:00+03:00")).body["durationMinutes"].asInt())
+        assertEquals(45, t.post("/api/personal-workouts", s, at(today) + run(s) + mapOf("durationMinutes" to 45)).body["durationMinutes"].asInt())
         assertEquals(200, t.post("$url/done", s, mapOf("done" to true)).status)
         assertEquals("already_done", code(t.put(url, s, at("2027-01-09T08:00:00+03:00"))))
 
@@ -114,6 +121,7 @@ class PersonalWorkoutApiTest {
         val dayId = program.body["days"][0]["id"].asText()
         val w = t.post("/api/personal-workouts", s, at(today) + mapOf("programDayId" to dayId)).body
         assertEquals("Bacak", w["name"].asText())
+        assertEquals(dayId, w["programDayId"].asText())
         assertEquals("empty_day", code(t.post("/api/personal-workouts", s, at(today) + mapOf("programDayId" to program.body["days"][1]["id"].asText()))))
         // Başkasının programından eklenemez.
         assertEquals(404, t.post("/api/personal-workouts", student(), at(today) + mapOf("programDayId" to dayId)).status)

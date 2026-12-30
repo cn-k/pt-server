@@ -29,9 +29,12 @@ data class PersonalWorkoutRequest(
     val programDayId: UUID? = null,
     val exercises: List<ProgramExerciseInput>? = null,
     val name: String? = null,
+    /** Verilmezse 1 saat. */
+    val durationMinutes: Int? = null,
 )
 
-data class PersonalWorkoutMove(val startsAt: OffsetDateTime? = null)
+/** `durationMinutes` verilmezse süre değişmez. */
+data class PersonalWorkoutMove(val startsAt: OffsetDateTime? = null, val durationMinutes: Int? = null)
 
 data class PersonalWorkoutDone(val done: Boolean? = null)
 
@@ -39,9 +42,13 @@ data class PersonalWorkoutView(
     val id: UUID,
     val name: String,
     val startsAt: OffsetDateTime,
+    val endsAt: OffsetDateTime,
+    val durationMinutes: Int,
     val doneAt: OffsetDateTime?,
     /** Set girilebilir ve "Yaptım" denebilir: sahibi, antrenmanın gününden itibaren. */
     val canLog: Boolean,
+    /** Programdan eklendiyse günü; gün sonradan silinirse null. */
+    val programDayId: UUID?,
     val exercises: List<WorkoutExerciseView>,
 )
 
@@ -65,6 +72,7 @@ class PersonalWorkoutService(
 
     fun create(me: User, body: PersonalWorkoutRequest): PersonalWorkoutView {
         val startsAt = validStart(body.startsAt)
+        val duration = validDuration(body.durationMinutes ?: DEFAULT_DURATION)
         val dayId = body.programDayId
         val inputs = body.exercises.orEmpty()
         if ((dayId == null) == inputs.isEmpty()) throw badRequest("invalid_body", "Programından bir gün ya da en az bir egzersiz seç")
@@ -97,6 +105,7 @@ class PersonalWorkoutService(
                 .set(PERSONAL_WORKOUTS.USER_ID, me.id)
                 .set(PERSONAL_WORKOUTS.NAME, name)
                 .set(PERSONAL_WORKOUTS.STARTS_AT, startsAt)
+                .set(PERSONAL_WORKOUTS.DURATION_MINUTES, duration)
                 .set(PERSONAL_WORKOUTS.PROGRAM_DAY_ID, dayId)
                 .execute()
             val rows = if (dayId == null) exercises else tx.selectFrom(PROGRAM_DAY_EXERCISES)
@@ -121,7 +130,7 @@ class PersonalWorkoutService(
         return get(me, id)
     }
 
-    /** Gün ve saati değiştirir. Yapılmış ya da seti girilmiş antrenman ileri bir güne taşınamaz. */
+    /** Gün, saat ve süreyi değiştirir. Yapılmış ya da seti girilmiş antrenman ileri bir güne taşınamaz. */
     fun move(me: User, id: UUID, body: PersonalWorkoutMove): PersonalWorkoutView {
         val workout = own(dsl, me, id)
         val startsAt = validStart(body.startsAt)
@@ -129,6 +138,7 @@ class PersonalWorkoutService(
             throw conflict("already_done", "Yapılmış antrenman ileri bir güne taşınamaz")
         }
         workout.startsAt = startsAt
+        body.durationMinutes?.let { workout.durationMinutes = validDuration(it) }
         workout.store()
         return get(me, id)
     }
@@ -232,6 +242,11 @@ class PersonalWorkoutService(
         return start
     }
 
+    private fun validDuration(minutes: Int): Int {
+        if (minutes !in 5..600) throw badRequest("invalid_duration", "Süre 5 dakika ile 10 saat arasında olmalı")
+        return minutes
+    }
+
     private fun dayReached(startsAt: OffsetDateTime): Boolean =
         !startsAt.atZoneSameInstant(SessionRules.ZONE).toLocalDate().isAfter(now().toLocalDate())
 
@@ -301,7 +316,9 @@ class PersonalWorkoutService(
             )
         }
         return workouts.map {
-            PersonalWorkoutView(it.id, it.name, it.startsAt.local(), it.doneAt?.local(), owner && dayReached(it.startsAt), exercises[it.id].orEmpty())
+            PersonalWorkoutView(
+                it.id, it.name, it.startsAt.local(), it.startsAt.plusMinutes(it.durationMinutes.toLong()).local(), it.durationMinutes, it.doneAt?.local(), owner && dayReached(it.startsAt), it.programDayId, exercises[it.id].orEmpty(),
+            )
         }
     }
 
@@ -314,6 +331,7 @@ class PersonalWorkoutService(
         private const val MAX_PAST_DAYS = 30L
         private const val MAX_FUTURE_DAYS = 365L
         private const val MAX_EXERCISES = 40
+        private const val DEFAULT_DURATION = 60
 
         /** Hesap silinince. */
         fun deleteFor(tx: DSLContext, userId: UUID) {
