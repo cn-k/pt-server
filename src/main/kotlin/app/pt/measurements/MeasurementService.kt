@@ -10,6 +10,8 @@ import app.pt.db.generated.tables.records.BodyMeasurementsRecord
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RelationshipStatus
 import app.pt.sessions.SessionRules
+import app.pt.users.MAX_HEIGHT_CM
+import app.pt.users.MIN_HEIGHT_CM
 import app.pt.users.User
 import org.jooq.DSLContext
 import org.jooq.TableField
@@ -44,6 +46,8 @@ data class MeasurementView(
     val suprailiacMm: BigDecimal?,
     val note: String?,
     val recordedByMe: Boolean,
+    /** Öğrencinin kendi girdiği (beslenme ya da Ölçümler ekranından kilo). */
+    val byStudent: Boolean,
     val createdAt: OffsetDateTime,
 )
 
@@ -69,6 +73,8 @@ data class CreateMeasurementRequest(
 
 /**
  * Vücut ölçümleri. Ölçüm, bağlantının öğrencisine aittir.
+ * Kilonun tek geçmişi burasıdır: öğrencinin kendi girdiği kilo da (`NutritionService.addWeight`) buraya yazılır.
+ * Boyun yeri profildir (`users.height_cm`); buradaki boy eski kayıtlar ve 18 yaş altında o günkü boydur.
  * Kimin girebileceği [MeasurementPolicy]de (şimdilik sadece hoca). Öğrenci kendi ölçümlerini her zaman görür; hoca sadece bağlantı aktifken.
  * Ölçümü sadece onu giren kişi ya da öğrencinin kendisi silebilir.
  */
@@ -152,7 +158,22 @@ class MeasurementService(
             record.bodyFatPct = skinfoldBodyFat(studentId, body, measuredOn)
             if (record.bodyFatPct != null) record.bodyFatSource = BODY_FAT_SKINFOLD
         }
-        record.store()
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            val student = tx.selectFrom(USERS).where(USERS.ID.eq(studentId)).forUpdate().fetchSingle()
+            if (body.heightCm != null) {
+                // Boyu hâlâ ölçümle gönderen sürümlerde profil de güncel kalsın; geçmiş tarihli kayıt profildekini değiştirmez.
+                val usable = body.heightCm in MIN_HEIGHT_CM..MAX_HEIGHT_CM && student.healthConsentAt != null
+                if (usable && (student.heightCm == null || measuredOn == today)) {
+                    student.heightCm = body.heightCm.setScale(1, RoundingMode.HALF_UP)
+                    student.store()
+                }
+            } else if (student.birthDate?.isAfter(measuredOn.minusYears(18)) == true && measuredOn.isAfter(today.minusDays(30))) {
+                // Büyüme çağında sonraki boy eski ölçümlerin oranlarını değiştirmesin.
+                record.heightCm = student.heightCm
+            }
+            tx.executeInsert(record)
+        }
         return record.toView(me)
     }
 
@@ -215,6 +236,7 @@ class MeasurementService(
         suprailiacMm = suprailiacMm,
         note = note,
         recordedByMe = recordedBy == me.id,
+        byStudent = recordedBy == userId,
         createdAt = createdAt,
     )
 

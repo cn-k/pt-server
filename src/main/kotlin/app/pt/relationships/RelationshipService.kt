@@ -580,11 +580,12 @@ class RelationshipService(
         return ProgramHistory.program(dsl, rel.id, assignmentId) ?: throw notFound("Program bulunamadı")
     }
 
-    /** Karşı tarafın profili (e-posta, doğum tarihi, cinsiyet, telefon); sadece bağlantı aktifken. */
+    /** Karşı tarafın profili (e-posta, doğum tarihi, cinsiyet, telefon; hocaya öğrencinin boyu da); sadece bağlantı aktifken. */
     fun counterpartProfile(me: User, id: UUID): ContactProfile {
         val rel = requireActiveForParty(me, id)
         val otherId = if (rel.trainerId == me.id) rel.studentId else rel.trainerId
-        return users.get(otherId)?.toContactProfile() ?: throw notFound("Kullanıcı bulunamadı")
+        val other = users.get(otherId) ?: throw notFound("Kullanıcı bulunamadı")
+        return other.toContactProfile().copy(heightCm = if (rel.trainerId == me.id) other.heightCm else null)
     }
 
     /** Kullanıcının taraf olduğu ilişki (durumu ne olursa olsun). */

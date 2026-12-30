@@ -19,6 +19,7 @@ import app.pt.nutrition.NutritionService
 import org.jooq.DSLContext
 import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -37,6 +38,8 @@ data class User(
     /** "female", "male", "other" veya null. */
     val gender: String? = null,
     val phone: String? = null,
+    /** Boyun tek yeri; sağlık verisi rızasına bağlıdır. */
+    val heightCm: BigDecimal? = null,
     /** Onaylanan gizlilik politikası sürümü; mobil güncel sürümle karşılaştırıp gerekirse yeniden onay ister. */
     val privacyAcceptedVersion: String? = null,
     /** Vücut ölçümleri (sağlık verisi) için açık rıza verildi mi? */
@@ -57,12 +60,14 @@ data class ContactProfile(
     val birthDate: LocalDate?,
     val gender: String?,
     val phone: String?,
+    /** Yalnızca hocaya, öğrencisinin boyu; öğrenci hocasınınkini görmez. */
+    val heightCm: BigDecimal? = null,
 )
 
 /** `email` yalnızca bağlantı listesinde ve bağlantı aktifken ya da bekliyorken doldurulur; diğer yerlerde null. */
 data class UserRef(val id: UUID, val displayName: String, val email: String? = null)
 
-/** Gönderilmeyen alan değişmez. Doğum tarihi ("YYYY-MM-DD"), cinsiyet ve telefon için boş metin alanı temizler. */
+/** Gönderilmeyen alan değişmez. Doğum tarihi ("YYYY-MM-DD"), cinsiyet, telefon ve boy için boş metin alanı temizler. */
 data class UpdateMeRequest(
     val displayName: String? = null,
     val isTrainer: Boolean? = null,
@@ -70,7 +75,9 @@ data class UpdateMeRequest(
     val birthDate: String? = null,
     val gender: String? = null,
     val phone: String? = null,
-    /** true: ölçümler için açık rıza; false: rızayı geri alır ve kişinin ölçümleri silinir. */
+    /** cm; sağlık verisi rızası gerekir. */
+    val heightCm: String? = null,
+    /** true: ölçümler için açık rıza; false: rızayı geri alır ve kişinin ölçümleri ve boyu silinir. */
     val healthDataConsent: Boolean? = null,
     val autoWorkout: Boolean? = null,
     val gymAnnouncements: Boolean? = null,
@@ -82,6 +89,14 @@ data class FeedbackRequest(val message: String?, val appVersion: String? = null,
 
 val GENDERS = setOf("female", "male", "other")
 private val PHONE_PATTERN = Regex("^\\+?[0-9 ()-]{7,20}$")
+
+val MIN_HEIGHT_CM = BigDecimal("50")
+val MAX_HEIGHT_CM = BigDecimal("250")
+
+/** "178" ya da "178,5" */
+private fun parseHeight(text: String): BigDecimal =
+    text.replace(',', '.').toBigDecimalOrNull()?.takeIf { it in MIN_HEIGHT_CM..MAX_HEIGHT_CM && it.stripTrailingZeros().scale() <= 1 }
+        ?: throw badRequest("invalid_height", "Boy 50 ile 250 cm arasında olmalı")
 
 /** Boşsa null, biçimi yanlışsa 400. */
 fun parsePhone(text: String?): String? {
@@ -154,7 +169,7 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
     /** Sadece gönderilen alanlar değişir; en az biri gönderilmelidir. */
     fun updateMe(user: User, request: UpdateMeRequest): User {
         val r = request
-        if (listOf(r.displayName, r.isTrainer, r.acceptsEmailRequests, r.birthDate, r.gender, r.phone, r.healthDataConsent, r.autoWorkout, r.gymAnnouncements).all { it == null }) {
+        if (listOf(r.displayName, r.isTrainer, r.acceptsEmailRequests, r.birthDate, r.gender, r.phone, r.heightCm, r.healthDataConsent, r.autoWorkout, r.gymAnnouncements).all { it == null }) {
             throw badRequest("empty_update", "Değiştirilecek bir alan gönderin")
         }
         val name = r.displayName?.trim()
@@ -183,6 +198,11 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
         if (phone == null && user.phone != null && belongsToGym(user.id)) {
             throw conflict("phone_required", "Bir salona bağlıyken telefon silinemez, değiştirebilirsiniz")
         }
+        val hasConsent = r.healthDataConsent ?: user.healthDataConsent
+        val height = r.heightCm?.trim()?.takeIf { it.isNotEmpty() }?.let(::parseHeight)
+        if (height != null && !hasConsent) {
+            throw conflict("health_consent_required", "Boyunu kaydetmek için sağlık verilerin için açık rıza vermelisin.")
+        }
         val healthConsentAt = when (r.healthDataConsent) {
             null -> null
             true -> dsl.select(USERS.HEALTH_CONSENT_AT).from(USERS).where(USERS.ID.eq(user.id)).fetchOne(USERS.HEALTH_CONSENT_AT)
@@ -192,7 +212,7 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
         return dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
             if (r.healthDataConsent == false) {
-                // Açık rıza geri alınınca ölçümler işlenmez: hepsi silinir.
+                // Açık rıza geri alınınca ölçümler ve boy işlenmez: hepsi silinir.
                 tx.deleteFrom(BODY_MEASUREMENTS).where(BODY_MEASUREMENTS.USER_ID.eq(user.id)).execute()
                 tx.deleteFrom(PARQ_RESPONSES).where(PARQ_RESPONSES.USER_ID.eq(user.id)).execute()
                 NutritionService.deleteFor(tx, user.id)
@@ -206,7 +226,13 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
             .set(USERS.BIRTH_DATE, birthDate)
             .set(USERS.GENDER, gender)
                 .set(USERS.PHONE, phone)
-            val withConsent = if (r.healthDataConsent != null) update.set(USERS.HEALTH_CONSENT_AT, healthConsentAt) else update
+            // Yalnızca istenince yazılır: hocanın ya da sihirbazın bu arada kaydettiği boy ezilmesin.
+            val withHeight = when {
+                !hasConsent -> update.set(USERS.HEIGHT_CM, null as BigDecimal?)
+                r.heightCm != null -> update.set(USERS.HEIGHT_CM, height)
+                else -> update
+            }
+            val withConsent = if (r.healthDataConsent != null) withHeight.set(USERS.HEALTH_CONSENT_AT, healthConsentAt) else withHeight
             withConsent.where(USERS.ID.eq(user.id)).returning().fetchSingle().toUser()
         }
     }
@@ -260,6 +286,7 @@ fun UsersRecord.toUser() = User(
     birthDate = birthDate,
     gender = gender,
     phone = phone,
+    heightCm = heightCm,
     privacyAcceptedVersion = privacyAcceptedVersion,
     healthDataConsent = healthConsentAt != null,
     emailVerified = emailVerified,

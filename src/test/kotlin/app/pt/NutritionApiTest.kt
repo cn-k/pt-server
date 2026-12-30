@@ -189,7 +189,7 @@ class NutritionApiTest {
     }
 
     @Test
-    fun `kilo ayri tutulur, sasirtici deger sorulur, belirgin degisim bildirilir`() {
+    fun `kilo olcum gecmisine yazilir, sasirtici deger sorulur, belirgin degisim bildirilir`() {
         val s = student()
         val (trainer, rel) = connect(s)
         t.put("/api/nutrition", s, setup)
@@ -198,7 +198,12 @@ class NutritionApiTest {
         assertTrue(t.post("/api/nutrition/weight", s, mapOf("weightKg" to 79)).body["target"]["weightChangeKg"].isNull)
         val changed = t.post("/api/nutrition/weight", s, mapOf("weightKg" to 77)).body["target"]
         assertEquals(0, BigDecimal(-3).compareTo(changed["weightChangeKg"].decimalValue()))
-        assertEquals(0, t.get("/api/relationships/$rel/measurements", trainer).body.size())
+        // Aynı gün yeniden girilen kilo tek kayıttır ve hoca da görür.
+        val seen = t.get("/api/relationships/$rel/measurements", trainer).body
+        assertEquals(1, seen.size())
+        assertEquals(77, seen[0]["weightKg"].asInt())
+        assertTrue(seen[0]["byStudent"].asBoolean())
+        assertEquals(404, t.delete("/api/measurements/${seen[0]["id"].asText()}", trainer).status)
         assertTrue(t.post("/api/nutrition/target/keep", s).body["target"]["weightChangeKg"].isNull)
         // Hocanın sonraki ölçümü en yeni kilo olur.
         t.clock.now = t.clock.now.plusSeconds(60)
@@ -206,6 +211,51 @@ class NutritionApiTest {
         val weight = t.get("/api/nutrition", s).body["weight"]
         assertEquals(81, weight["weightKg"].asInt())
         assertFalse(weight["enteredByStudent"].asBoolean())
+        // Öğrenci aynı gün yeniden girince hocanın ölçümü değişmez.
+        t.clock.now = t.clock.now.plusSeconds(60)
+        assertEquals(78, t.post("/api/nutrition/weight", s, mapOf("weightKg" to 78)).body["weight"]["weightKg"].asInt())
+        assertEquals(listOf(78, 81), t.get("/api/relationships/$rel/measurements", trainer).body.map { it["weightKg"].asInt() }.sorted())
+    }
+
+    @Test
+    fun `boyun tek yeri profildir`() {
+        val s = student()
+        val (trainer, rel) = connect(s)
+        fun height(node: com.fasterxml.jackson.databind.JsonNode) = node["heightCm"].takeUnless { it.isNull }?.decimalValue()?.toDouble()
+        t.put("/api/nutrition", s, setup)
+        assertEquals(180.0, height(t.get("/api/me", s).body))
+        assertEquals(181.5, height(t.patch("/api/me", s, mapOf("heightCm" to "181,5")).body))
+        assertEquals(181.5, height(t.get("/api/nutrition", s).body))
+        assertEquals(181.5, height(t.get("/api/relationships/$rel/profile", trainer).body))
+        assertEquals("invalid_height", code(t.patch("/api/me", s, mapOf("heightCm" to "18"))))
+        // Başka bir alan değişince boy kalır; hocanınki öğrenciye görünmez.
+        assertEquals(181.5, height(t.patch("/api/me", s, mapOf("displayName" to "Ada")).body))
+        t.patch("/api/me", trainer, mapOf("healthDataConsent" to true, "heightCm" to "175"))
+        assertEquals(null, height(t.get("/api/relationships/$rel/profile", s).body))
+        // Eski sürüm boyu ölçümle gönderir: bugünkü profili günceller, geçmiş tarihli olan güncellemez.
+        t.post("/api/relationships/$rel/measurements", trainer, mapOf("heightCm" to 170, "measuredOn" to today.minusDays(5).toString()))
+        assertEquals(181.5, height(t.get("/api/me", s).body))
+        t.post("/api/relationships/$rel/measurements", trainer, mapOf("heightCm" to 182))
+        assertEquals(182.0, height(t.get("/api/me", s).body))
+        // Yetişkinde ölçüme boy eklenmez, büyüme çağında o günkü boy saklanır.
+        assertEquals(null, height(t.post("/api/relationships/$rel/measurements", trainer, mapOf("weightKg" to 80)).body))
+        val young = student(age = 15)
+        val (youngTrainer, youngRel) = connect(young)
+        t.patch("/api/me", young, mapOf("heightCm" to "160"))
+        assertEquals(160.0, height(t.post("/api/relationships/$youngRel/measurements", youngTrainer, mapOf("weightKg" to 50)).body))
+        // Rıza geri alınınca silinir, rızasız kaydedilemez.
+        assertEquals(null, height(t.patch("/api/me", s, mapOf("healthDataConsent" to false)).body))
+        assertEquals("health_consent_required", code(t.patch("/api/me", s, mapOf("heightCm" to "180"))))
+    }
+
+    @Test
+    fun `takip baslatmayan ogrenci de kilosunu girer`() {
+        val s = student()
+        val (trainer, rel) = connect(s)
+        val saved = t.post("/api/nutrition/weight", s, mapOf("weightKg" to 70)).body
+        assertFalse(saved["active"].asBoolean())
+        assertEquals(70, saved["weight"]["weightKg"].asInt())
+        assertEquals(1, t.get("/api/relationships/$rel/measurements", trainer).body.size())
     }
 
     @Test

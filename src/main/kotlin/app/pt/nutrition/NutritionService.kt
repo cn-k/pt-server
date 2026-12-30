@@ -10,7 +10,6 @@ import app.pt.db.generated.Tables.FOOD_LOG
 import app.pt.db.generated.Tables.FOOD_PORTIONS
 import app.pt.db.generated.Tables.NUTRITION_PROFILES
 import app.pt.db.generated.Tables.NUTRITION_TARGETS
-import app.pt.db.generated.Tables.NUTRITION_WEIGHTS
 import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.FoodLogRecord
@@ -151,7 +150,7 @@ class NutritionService(
             active = active,
             gender = user.gender,
             birthDate = user.birthDate,
-            heightCm = heightOf(dsl, me.id, profile),
+            heightCm = user.heightCm,
             weight = latestWeight(dsl, me.id),
             goal = profile?.goal,
             activity = profile?.activity,
@@ -194,26 +193,30 @@ class NutritionService(
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             lockUser(tx, me.id)
-            if (body.weightKg != null) saveWeight(tx, me.id, input.weightKg, body.confirmWeight)
+            val current = userOf(tx, me.id)
+            if (current.heightCm == null || current.heightCm.compareTo(input.heightCm) != 0) {
+                current.heightCm = input.heightCm.setScale(1, RoundingMode.HALF_UP)
+                current.store()
+            }
+            if (body.weightKg != null) saveWeight(tx, current, input.weightKg, body.confirmWeight)
             val previous = profileOf(tx, me.id)
             val profile = previous ?: tx.newRecord(NUTRITION_PROFILES).apply { userId = me.id }
             val sameTrainer = previous?.active == true && previous.relationshipId == rel?.id
             profile.active = true
             profile.goal = input.goal
             profile.activity = input.activity
-            profile.heightCm = input.heightCm
             profile.healthRisk = input.healthRisk
             profile.relationshipId = rel?.id
             profile.shareLog = rel != null && body.shareLog
             profile.updatedAt = now()
             profile.store()
-            val current = openTarget(tx, me.id)
+            val open = openTarget(tx, me.id)
             if (kcal == null || protein == null) {
                 endTargets(tx, me.id)
-            } else if (sameTrainer && current != null && current.kcal == kcal && current.proteinG == protein) {
+            } else if (sameTrainer && open != null && open.kcal == kcal && open.proteinG == protein) {
                 // Aynı hedef yeniden onaya gitmez.
-                current.weightKg = input.weightKg
-                current.store()
+                open.weightKg = input.weightKg
+                open.store()
             } else {
                 putTarget(tx, me, kcal, protein, input.weightKg, me.id, pendingFor(rel))
                 askApproval(tx, me, rel)
@@ -263,13 +266,13 @@ class NutritionService(
         return overview(me)
     }
 
+    /** Takip başlatmayan öğrenci de Ölçümler ekranından girebilir. */
     fun addWeight(me: User, body: NutritionWeightRequest): NutritionOverview {
         requireConsent(me)
         val weight = validWeight(body.weightKg)
         dsl.transaction { cfg ->
             lockUser(cfg.dsl(), me.id)
-            requireActive(cfg.dsl(), me.id)
-            saveWeight(cfg.dsl(), me.id, weight, body.confirm)
+            saveWeight(cfg.dsl(), userOf(cfg.dsl(), me.id), weight, body.confirm)
         }
         return overview(me)
     }
@@ -456,7 +459,7 @@ class NutritionService(
         if (user.gender == null || user.birthDate == null) {
             throw badRequest("profile_incomplete", "Hesap için cinsiyetin ve doğum tarihin gerekli")
         }
-        val height = body.heightCm ?: heightOf(dsl, user.id, profileOf(dsl, user.id))
+        val height = body.heightCm ?: user.heightCm
             ?: throw badRequest("missing_height", "Boyunu gir")
         if (height < BigDecimal("100") || height > BigDecimal("250")) throw badRequest("invalid_height", "Boy 100 ile 250 cm arasında olmalı")
         val weight = body.weightKg?.let(::validWeight) ?: latestWeight(dsl, user.id)?.weightKg ?: throw missingWeight()
@@ -579,47 +582,34 @@ class NutritionService(
 
     private fun isMinor(user: UsersRecord): Boolean = user.birthDate?.isAfter(today().minusYears(18)) == true
 
-    private fun heightOf(tx: DSLContext, userId: UUID, profile: NutritionProfilesRecord?): BigDecimal? =
-        profile?.heightCm ?: tx.select(BODY_MEASUREMENTS.HEIGHT_CM).from(BODY_MEASUREMENTS)
-            .where(BODY_MEASUREMENTS.USER_ID.eq(userId)).and(BODY_MEASUREMENTS.HEIGHT_CM.isNotNull)
-            .orderBy(BODY_MEASUREMENTS.MEASURED_ON.desc(), BODY_MEASUREMENTS.CREATED_AT.desc())
-            .limit(1)
-            .fetchOne(BODY_MEASUREMENTS.HEIGHT_CM)
-
-    /** Hocanın ölçümleri ile öğrencinin girdiklerinden en yenisi; aynı günde sonradan girilen. */
-    private fun latestWeight(tx: DSLContext, userId: UUID): WeightView? {
-        val own = tx.selectFrom(NUTRITION_WEIGHTS).where(NUTRITION_WEIGHTS.USER_ID.eq(userId))
-            .orderBy(NUTRITION_WEIGHTS.MEASURED_ON.desc()).limit(1).fetchOne()
-        val measured = tx.selectFrom(BODY_MEASUREMENTS)
+    /** Hocanın ve öğrencinin girdiklerinden en yenisi; aynı günde sonradan girilen. */
+    private fun latestWeight(tx: DSLContext, userId: UUID): WeightView? =
+        tx.selectFrom(BODY_MEASUREMENTS)
             .where(BODY_MEASUREMENTS.USER_ID.eq(userId)).and(BODY_MEASUREMENTS.WEIGHT_KG.isNotNull)
-            .orderBy(BODY_MEASUREMENTS.MEASURED_ON.desc(), BODY_MEASUREMENTS.CREATED_AT.desc()).limit(1).fetchOne()
-        val ownIsNewer = own != null && (
-            measured == null || own.measuredOn.isAfter(measured.measuredOn) ||
-                (own.measuredOn == measured.measuredOn && own.createdAt.isAfter(measured.createdAt))
-            )
-        return when {
-            ownIsNewer -> WeightView(own.weightKg, own.measuredOn, true)
-            measured != null -> WeightView(measured.weightKg, measured.measuredOn, measured.recordedBy == userId)
-            else -> null
-        }
-    }
+            .orderBy(BODY_MEASUREMENTS.MEASURED_ON.desc(), BODY_MEASUREMENTS.CREATED_AT.desc()).limit(1)
+            .fetchOne { WeightView(it.weightKg, it.measuredOn, it.recordedBy == userId) }
 
-    private fun saveWeight(tx: DSLContext, userId: UUID, weight: BigDecimal, confirmed: Boolean) {
-        val latest = latestWeight(tx, userId)
+    /** Öğrencinin kilosu ölçüm geçmişine yazılır; aynı gün yeniden girerse kendi kaydı düzelir, hocanınkine dokunulmaz. */
+    private fun saveWeight(tx: DSLContext, user: UsersRecord, weight: BigDecimal, confirmed: Boolean) {
+        val latest = latestWeight(tx, user.id)
         if (!confirmed && latest != null && (weight - latest.weightKg).abs() >= SUSPICIOUS_KG) {
             throw conflict("confirm_weight", "Son kilon ${plain(latest.weightKg)} kg. ${plain(weight)} kg doğru mu?")
         }
-        tx.insertInto(NUTRITION_WEIGHTS)
-            .set(NUTRITION_WEIGHTS.ID, UUID.randomUUID())
-            .set(NUTRITION_WEIGHTS.USER_ID, userId)
-            .set(NUTRITION_WEIGHTS.WEIGHT_KG, weight)
-            .set(NUTRITION_WEIGHTS.MEASURED_ON, today())
-            .set(NUTRITION_WEIGHTS.CREATED_AT, now())
-            .onConflict(NUTRITION_WEIGHTS.USER_ID, NUTRITION_WEIGHTS.MEASURED_ON)
-            .doUpdate()
-            .set(NUTRITION_WEIGHTS.WEIGHT_KG, weight)
-            .set(NUTRITION_WEIGHTS.CREATED_AT, now())
-            .execute()
+        val record = tx.selectFrom(BODY_MEASUREMENTS)
+            .where(BODY_MEASUREMENTS.USER_ID.eq(user.id)).and(BODY_MEASUREMENTS.RECORDED_BY.eq(user.id))
+            .and(BODY_MEASUREMENTS.MEASURED_ON.eq(today()))
+            .orderBy(BODY_MEASUREMENTS.CREATED_AT.desc()).limit(1).fetchOne()
+            ?: tx.newRecord(BODY_MEASUREMENTS).apply {
+                id = UUID.randomUUID()
+                userId = user.id
+                recordedBy = user.id
+                measuredOn = today()
+            }
+        record.weightKg = weight
+        // Büyüme çağında o günkü boy da saklanır (MeasurementService ile aynı).
+        if (isMinor(user)) record.heightCm = user.heightCm
+        record.createdAt = now()
+        record.store()
     }
 
     private fun openTarget(tx: DSLContext, userId: UUID): NutritionTargetsRecord? =
@@ -728,7 +718,6 @@ class NutritionService(
             tx.deleteFrom(FOOD_LOG).where(FOOD_LOG.USER_ID.eq(userId)).execute()
             tx.deleteFrom(FOODS).where(FOODS.OWNER_ID.eq(userId)).execute()
             tx.deleteFrom(NUTRITION_TARGETS).where(NUTRITION_TARGETS.USER_ID.eq(userId)).execute()
-            tx.deleteFrom(NUTRITION_WEIGHTS).where(NUTRITION_WEIGHTS.USER_ID.eq(userId)).execute()
             tx.deleteFrom(NUTRITION_PROFILES).where(NUTRITION_PROFILES.USER_ID.eq(userId)).execute()
         }
     }

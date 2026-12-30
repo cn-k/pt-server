@@ -56,6 +56,7 @@ class AccountService(
                 .set(USERS.PHONE, null as String?)
                 .set(USERS.BIRTH_DATE, null as LocalDate?)
                 .set(USERS.GENDER, null as String?)
+                .set(USERS.HEIGHT_CM, null as java.math.BigDecimal?)
                 .set(USERS.IS_TRAINER, false)
                 .set(USERS.ACCEPTS_EMAIL_REQUESTS, false)
                 .set(USERS.DISPLAY_NAME, (me.displayName.take(200 - SUFFIX.length) + SUFFIX))
