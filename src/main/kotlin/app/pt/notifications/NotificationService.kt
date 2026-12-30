@@ -188,7 +188,9 @@ class NotificationService(
             var count = 0
             upcoming.forEach { s ->
                 val st = settingsByTrainer.getValue(s.trainerId)
-                val remindAt = reminderTime(st, s.startsAt) ?: return@forEach
+                val own = reminderTime(st, s.startsAt)
+                // Hocanın hatırlatmayı kapatması yalnızca kendi öğrencilerini etkiler; salon dersinin üyelerine varsayılan saatte gider.
+                val remindAt = own ?: (if (s.capacity != null) reminderTime(DEFAULT_SETTINGS, s.startsAt) else null) ?: return@forEach
                 if (now.isBefore(remindAt)) return@forEach
                 val students = studentIdsOf(tx, s.id)
                 val names = namesOf(tx, students + s.trainerId)
@@ -199,7 +201,7 @@ class NotificationService(
                 // Açık derste katılanların adı yerine ders adı ve sayı yazılır.
                 val forTrainer = s.title?.let { "$it · ${students.size} kişi" } ?: students.joinToString { names[it] ?: "Öğrenci" }
                 val forStudent = listOfNotNull(s.title, names[s.trainerId] ?: "Hocan").joinToString(" · ")
-                enqueue(tx, s.trainerId, title, time + forTrainer, s.id)
+                if (own != null) enqueue(tx, s.trainerId, title, time + forTrainer, s.id)
                 students.forEach { enqueue(tx, it, title, time + forStudent, s.id) }
                 tx.update(SESSIONS).set(SESSIONS.REMINDER_SENT_AT, now).where(SESSIONS.ID.eq(s.id)).execute()
                 count++

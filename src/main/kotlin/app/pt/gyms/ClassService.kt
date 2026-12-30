@@ -84,6 +84,8 @@ data class ClassView(
     val endsAt: OffsetDateTime,
     /** scheduled, completed, cancelled */
     val status: String,
+    /** İptal edenin yazdığı neden; dersi gören herkese açık. */
+    val cancelReason: String?,
     val capacity: Int,
     val enrolled: Int,
     /** Benim katılımım: confirmed, attended, no_show ya da null. */
@@ -323,7 +325,10 @@ class ClassService(
         return get(me, id)
     }
 
-    /** Katılanlara tek bildirim gider, seride kaç derse katılıyor olursa olsun. Ad, açıklama ve kontenjan değişikliği bildirilmez. */
+    /**
+     * Katılanlara tek bildirim gider, seride kaç derse katılıyor olursa olsun. Ad, açıklama ve kontenjan değişikliği bildirilmez.
+     * Yeni saatte başka dersi olan üye dersten çıkarılmaz; bildirimde uyarılır ve bildirim çakışan derse götürür.
+     */
     private fun notifyChange(
         tx: DSLContext, me: User, title: String, id: UUID, startsAt: OffsetDateTime, oldTrainer: UUID, newTrainer: UUID,
         moved: Boolean, weekly: Boolean, changedIds: List<UUID>,
@@ -332,18 +337,26 @@ class ClassService(
         if (!moved && !trainerChanged) return
         val rest = if (weekly) " · sonraki haftalar da" else ""
         val text = "$title · ${NotificationService.dayTime(startsAt)}$rest"
-        fun send(to: UUID, heading: String, sessionId: UUID) {
-            if (to != me.id) NotificationService.enqueue(tx, to, heading, text, sessionId = sessionId)
+        fun send(to: UUID, heading: String, sessionId: UUID, body: String = text) {
+            if (to != me.id) NotificationService.enqueue(tx, to, heading, body, sessionId = sessionId)
         }
         val heading = if (moved) "Grup dersinin saati değişti" else "Grup dersinin hocası değişti"
-        tx.select(SESSION_PARTICIPANTS.STUDENT_ID, SESSION_PARTICIPANTS.SESSION_ID)
+        tx.select(SESSION_PARTICIPANTS.STUDENT_ID, SESSION_PARTICIPANTS.SESSION_ID, SESSIONS.STARTS_AT, DSL.field(hasOtherLesson()))
             .from(SESSION_PARTICIPANTS)
             .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_PARTICIPANTS.SESSION_ID))
             .where(SESSIONS.ID.`in`(changedIds)).and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
             .orderBy(SESSIONS.STARTS_AT)
             .fetch()
-            .distinctBy { it.value1() }
-            .forEach { send(it.value1(), heading, it.value2()) }
+            .groupBy { it.value1()!! }
+            .forEach { (studentId, rows) ->
+                val clash = rows.firstOrNull { moved && it.value4() }
+                val warning = when {
+                    clash == null -> ""
+                    clash.value3().isEqual(startsAt) -> ". Bu saatte başka bir dersin var"
+                    else -> ". ${NotificationService.dayTime(clash.value3())} saatinde başka bir dersin var"
+                }
+                send(studentId, heading, (clash ?: rows.first()).value2()!!, text + warning)
+            }
         if (trainerChanged) {
             send(newTrainer, "Sana grup dersi eklendi", id)
             send(oldTrainer, "Grup dersin başka hocaya verildi", id)
@@ -734,6 +747,7 @@ class ClassService(
                 startsAt = s.startsAt.atZoneSameInstant(zone).toOffsetDateTime(),
                 endsAt = s.endsAt.atZoneSameInstant(zone).toOffsetDateTime(),
                 status = s.status,
+                cancelReason = s.cancelReason,
                 capacity = s.capacity,
                 enrolled = joined.size,
                 myStatus = mine,
@@ -776,6 +790,25 @@ class ClassService(
                 .and(SESSION_PARTICIPANTS.STATUS.ne("cancelled"))
                 .and(overlaps(start, end)),
         )
+
+    /** `sessions` ve `session_participants` satırındaki kişinin o dersle çakışan, öğrenci ya da hoca olduğu başka bir dersi var mı? */
+    private fun hasOtherLesson(): Condition {
+        val other = SESSIONS.`as`("other")
+        val enrolment = SESSION_PARTICIPANTS.`as`("enrolment")
+        val attends = DSL.exists(
+            DSL.selectOne().from(enrolment)
+                .where(enrolment.SESSION_ID.eq(other.ID))
+                .and(enrolment.STUDENT_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID))
+                .and(enrolment.STATUS.ne("cancelled")),
+        )
+        return DSL.exists(
+            DSL.selectOne().from(other)
+                .where(other.ID.ne(SESSIONS.ID))
+                .and(other.STATUS.`in`(SessionStatus.OCCUPYING))
+                .and(other.STARTS_AT.lt(SESSIONS.ENDS_AT)).and(other.ENDS_AT.gt(SESSIONS.STARTS_AT))
+                .and(other.TRAINER_ID.eq(SESSION_PARTICIPANTS.STUDENT_ID).or(attends)),
+        )
+    }
 
     private fun overlaps(start: OffsetDateTime, end: OffsetDateTime): Condition =
         SESSIONS.STATUS.`in`(SessionStatus.OCCUPYING).and(SESSIONS.STARTS_AT.lt(end)).and(SESSIONS.ENDS_AT.gt(start))

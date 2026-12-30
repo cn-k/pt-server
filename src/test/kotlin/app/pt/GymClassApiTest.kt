@@ -706,4 +706,65 @@ class GymClassApiTest {
         assertTrue(inbox(g.trainer, "trainer").any { it["title"].asText() == "Sana grup dersi eklendi" })
         assertFalse(inbox(g.trainer, "manager").any { it["title"].asText() == "Sana grup dersi eklendi" })
     }
+
+    @Test
+    fun `hoca hatirlatmayi kapatsa da katilan uyeye gider`() {
+        val g = gym()
+        val a = student(g, "hatirlat")
+        val at = monday(10)
+        val id = lesson(g, at)
+        assertEquals(200, join(id, a).status)
+        assertEquals(200, t.put("/api/me/notification-settings", g.trainer, mapOf("reminderMode" to "off")).status)
+        fun reminded(who: String) = inbox(who).count { it["title"].asText() == "Yarın dersin var" }
+
+        t.clock.now = at.toLocalDate().minusDays(1).atTime(21, 0).atZone(SessionRules.ZONE).toInstant()
+        t.notifications.enqueueReminders()
+        assertEquals(0, reminded(a))
+        t.clock.now = at.toLocalDate().minusDays(1).atTime(22, 1).atZone(SessionRules.ZONE).toInstant()
+        t.notifications.enqueueReminders()
+        t.notifications.enqueueReminders()
+        assertEquals(1, reminded(a))
+        assertEquals(0, reminded(g.trainer))
+    }
+
+    @Test
+    fun `iptal nedeni katilana bildirimde ve derste gorunur`() {
+        val g = gym()
+        val a = student(g, "neden")
+        val id = lesson(g)
+        join(id, a)
+        assertEquals(200, t.post("/api/classes/$id/cancel", g.trainer, mapOf("reason" to " Hoca hasta ")).status)
+        assertTrue(inbox(a).single { it["title"].asText() == "Grup dersi iptal edildi" }["body"].asText().endsWith("Hoca hasta"))
+        assertEquals("Hoca hasta", view(id, a)["cancelReason"].asText())
+    }
+
+    @Test
+    fun `saat degisince o saatte baska dersi olan uye uyarilir ve derste kalir`() {
+        val g = gym()
+        val other = "diger-hoca-${g.id}@ornek.com"
+        joinGym(other, t.post("/api/gyms/${g.id}/trainer-invites", g.manager).body["code"].asText())
+        val a = student(g, "cakisan")
+        val b = student(g, "bos")
+        val at = monday(10)
+        weekly(g, at, emptyMap())
+        val (w0, w1) = upcoming(g).take(2)
+        listOf(w0, w1).forEach { w -> listOf(a, b).forEach { assertEquals(200, join(w["id"].asText(), it).status) } }
+        // a: ilk hafta 15:00'te, ikinci hafta 18:00'de başka derste.
+        val first = create(g, other, at.withHour(15)).body["id"].asText()
+        val second = create(g, other, at.plusWeeks(1).withHour(18)).body["id"].asText()
+        listOf(first, second).forEach { assertEquals(200, join(it, a).status) }
+        fun last(who: String) = inbox(who).first { it["title"].asText() == "Grup dersinin saati değişti" }
+
+        assertEquals(200, edit(w0, g.trainer, "startsAt" to iso(at.withHour(15))).status)
+        assertTrue(last(a)["body"].asText().endsWith(". Bu saatte başka bir dersin var"), last(a).toString())
+        assertFalse("başka bir dersin" in last(b)["body"].asText())
+        assertEquals("confirmed", view(w0["id"].asText(), a)["myStatus"].asText())
+
+        // Seri 18:00'e alınınca yalnızca ikinci hafta çakışır; tarih yazılır.
+        t.clock.now = t.clock.now.plusSeconds(60)
+        val moved = edit(view(w0["id"].asText(), g.trainer), g.trainer, "startsAt" to iso(at.withHour(18)), "scope" to "following")
+        assertEquals(200, moved.status, moved.body.toString())
+        assertTrue(last(a)["body"].asText().endsWith("18:00 saatinde başka bir dersin var"), last(a).toString())
+        assertFalse("başka bir dersin" in last(b)["body"].asText())
+    }
 }
