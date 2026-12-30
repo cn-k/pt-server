@@ -73,6 +73,8 @@ data class RelationshipView(
     val calendarShared: Boolean,
     /** Hoca, ölçüm ekranındaki renkli değerlendirmeyi öğrencinin de görmesine izin veriyor mu. */
     val measurementEvalShared: Boolean,
+    /** Öğrenci kendi eklediği antrenmanları bu hocaya gösteriyor mu; öğrenci değiştirir. */
+    val personalShared: Boolean,
     /** Bu kullanıcı bu bağlantıda ölçüm ekleyebilir mi ([MeasurementPolicy]). */
     val canAddMeasurement: Boolean,
     /** Sadece aktif bağlantıda hocaya: öğrencinin henüz görmediği bir sağlık formu var. */
@@ -106,6 +108,8 @@ data class ProgramSharingRequest(val shared: Boolean?)
 data class CalendarSharingRequest(val shared: Boolean?)
 
 data class MeasurementEvaluationRequest(val shared: Boolean?)
+
+data class PersonalSharingRequest(val shared: Boolean?)
 
 data class SetPermissionRequest(val permission: String?)
 
@@ -482,6 +486,15 @@ class RelationshipService(
         return get(me, id)
     }
 
+    /** Öğrenci, kendi eklediği antrenmanları bu hocaya göstermeyi açar veya kapatır. */
+    fun setPersonalSharing(me: User, id: UUID, body: PersonalSharingRequest): RelationshipView {
+        val shared = body.shared ?: throw badRequest("invalid_body", "shared true ya da false olmalı")
+        val rel = requireActiveForParty(me, id)
+        if (rel.studentId != me.id) throw forbidden("Bunu sadece öğrenci değiştirebilir")
+        dsl.update(RELATIONSHIPS).set(RELATIONSHIPS.PERSONAL_SHARED, shared).where(RELATIONSHIPS.ID.eq(id)).execute()
+        return get(me, id)
+    }
+
     /** Hoca, ölçüm değerlendirmesinin (renkli aralıklar) öğrenciye görünmesini açar veya kapatır. */
     fun setMeasurementEvaluation(me: User, id: UUID, body: MeasurementEvaluationRequest): RelationshipView {
         val shared = body.shared ?: throw badRequest("invalid_shared", "shared alanı gerekli")
@@ -636,6 +649,7 @@ class RelationshipService(
         programShared = rel.programShared,
         calendarShared = rel.calendarShared,
         measurementEvalShared = rel.measurementEvalShared,
+        personalShared = rel.personalShared,
         canAddMeasurement = MeasurementPolicy.canAdd(isTrainer = rel.trainerId == me.id),
         parqReviewNeeded = parqReviewNeeded,
         parqMissing = parqMissing,

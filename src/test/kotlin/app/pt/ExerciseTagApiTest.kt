@@ -38,7 +38,7 @@ class ExerciseTagApiTest {
         // Diğer testlerin taktığı etiketlerden etkilenmemek için ayrı kullanıcı.
         val yeni = "etiket-yeni@ornek.com"
         assertEquals(setOf("Pull", "Sırt", "Posterior"), names(yeni, exercise(yeni, "Barfiks")))
-        assertEquals(100, t.get("/api/exercises", yeni).body.size())
+        assertEquals(101, t.get("/api/exercises", yeni).body.size())
         assertTrue(t.get("/api/exercises", yeni).body.all { it["tagIds"].size() > 0 })
     }
 

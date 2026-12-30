@@ -16,6 +16,7 @@ import app.pt.config.AuthMode
 import app.pt.config.DatabaseUrl
 import app.pt.config.DbConfig
 import app.pt.db.Database
+import app.pt.programs.PersonalWorkoutService
 import app.pt.programs.ProgramService
 import app.pt.programs.WorkoutService
 import app.pt.relationships.InviteService
@@ -118,6 +119,7 @@ class TestApp(minAppVersion: String? = null, nutritionTrainerTargets: Boolean = 
             TrainerNoteService(database.dsl, relationships, clock),
             FoodService(database.dsl, clock),
             NutritionService(database.dsl, relationships, clock, nutritionTrainerTargets),
+            PersonalWorkoutService(database.dsl, relationships, clock),
             versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"

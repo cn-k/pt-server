@@ -68,6 +68,11 @@ import app.pt.relationships.AcceptInviteRequest
 import app.pt.relationships.AssignProgramRequest
 import app.pt.relationships.CalendarSharingRequest
 import app.pt.relationships.MeasurementEvaluationRequest
+import app.pt.relationships.PersonalSharingRequest
+import app.pt.programs.PersonalWorkoutDone
+import app.pt.programs.PersonalWorkoutMove
+import app.pt.programs.PersonalWorkoutRequest
+import app.pt.programs.PersonalWorkoutService
 import app.pt.relationships.ProgramSharingRequest
 import app.pt.relationships.SetPermissionRequest
 import app.pt.relationships.CreateRelationshipRequest
@@ -144,6 +149,7 @@ class ApiServer(
     private val trainerNotes: TrainerNoteService,
     private val foods: FoodService,
     private val nutrition: NutritionService,
+    private val personal: PersonalWorkoutService,
     private val publicPages: app.pt.web.PublicPages = app.pt.web.PublicPages(app.pt.web.PublicInfo()),
     private val versionGate: app.pt.web.AppVersionGate = app.pt.web.AppVersionGate(null),
 ) {
@@ -553,6 +559,28 @@ class ApiServer(
         }
         app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
             ctx.json(workouts.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex"), ctx.studentParam()))
+        }
+
+        app.get("/api/personal-workouts") { ctx -> ctx.json(personal.list(ctx.user(), ctx.timeQuery("from"), ctx.timeQuery("to"))) }
+        app.post("/api/personal-workouts") { ctx -> ctx.status(201).json(personal.create(ctx.user(), ctx.body<PersonalWorkoutRequest>())) }
+        app.get("/api/personal-workouts/{id}") { ctx -> ctx.json(personal.get(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/personal-workouts/{id}") { ctx -> ctx.json(personal.move(ctx.user(), ctx.uuidParam("id"), ctx.body<PersonalWorkoutMove>())) }
+        app.delete("/api/personal-workouts/{id}") { ctx ->
+            personal.delete(ctx.user(), ctx.uuidParam("id"))
+            ctx.status(204)
+        }
+        app.post("/api/personal-workouts/{id}/done") { ctx ->
+            ctx.json(personal.setDone(ctx.user(), ctx.uuidParam("id"), ctx.body<PersonalWorkoutDone>()))
+        }
+        app.put("/api/personal-workouts/{id}/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
+            ctx.json(personal.logSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex"), ctx.body<LogSetRequest>()))
+        }
+        app.delete("/api/personal-workouts/{id}/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
+            ctx.json(personal.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex")))
+        }
+        app.get("/api/relationships/{id}/personal-workouts") { ctx -> ctx.json(personal.forTrainer(ctx.user(), ctx.uuidParam("id"))) }
+        app.put("/api/relationships/{id}/personal-sharing") { ctx ->
+            ctx.json(relationships.setPersonalSharing(ctx.user(), ctx.uuidParam("id"), ctx.body<PersonalSharingRequest>()))
         }
 
         app.get("/api/foods") { ctx -> ctx.json(foods.list(ctx.user())) }
