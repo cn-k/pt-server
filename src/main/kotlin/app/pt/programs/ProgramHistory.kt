@@ -73,6 +73,14 @@ object ProgramHistory {
             .fetchOne()
             ?.let { content(dsl, it.programId, it.snapshot) }
 
+    /** Güncel ve geçmiş programların içerikleri, en yeni en üstte; `first` güncel program mı. */
+    fun contents(dsl: DSLContext, relationshipId: UUID): List<Pair<Boolean, ProgramView>> =
+        dsl.selectFrom(PROGRAM_ASSIGNMENTS)
+            .where(PROGRAM_ASSIGNMENTS.RELATIONSHIP_ID.eq(relationshipId))
+            .orderBy(PROGRAM_ASSIGNMENTS.ENDED_AT.desc().nullsFirst(), PROGRAM_ASSIGNMENTS.ASSIGNED_AT.desc())
+            .fetch()
+            .map { (it.endedAt == null) to content(dsl, it.programId, it.snapshot) }
+
     private fun content(dsl: DSLContext, programId: UUID, snapshot: String?): ProgramView =
         if (snapshot == null) ProgramService(dsl).load(programId) else json.readValue(snapshot, ProgramView::class.java)
 }

@@ -68,6 +68,30 @@ class ProgramHistoryApiTest {
     }
 
     @Test
+    fun `gelisimde guncel ve gecmis programlarin egzersizleri gelir, ogrenci paylasilmayani gormez`() {
+        val trainer = "ph-gelisim-hoca@ornek.com"
+        val student = "ph-gelisim-ogrenci@ornek.com"
+        val rel = t.post("/api/invites/accept", student, mapOf("code" to t.createInvite(trainer).body["code"].asText())).body["id"].asText()
+        val ids = t.get("/api/exercises", trainer).body.associate { it["name"].asText() to it["id"].asText() }
+        fun assign(name: String, vararg exercises: Map<String, Any?>) {
+            val id = t.post("/api/programs", trainer, mapOf("name" to name, "days" to listOf(mapOf("name" to "A", "exercises" to exercises.toList())))).body["id"].asText()
+            assertEquals(200, t.put("/api/relationships/$rel/program", trainer, mapOf("programId" to id)).status)
+        }
+        val squat = mapOf("exerciseId" to ids["Squat"], "sets" to 1, "targetReps" to 5)
+        val plank = mapOf("exerciseId" to ids["Plank"], "sets" to 1, "targetSeconds" to 30)
+        assign("Eski", plank, squat)
+        assign("Yeni", squat, mapOf("exerciseId" to ids["Squat"], "sets" to 1, "targetSeconds" to 30, "measureType" to "time"))
+
+        fun list(email: String) = t.get("/api/relationships/$rel/progress/history?weeks=all", email).body["programExercises"]
+            .map { it["name"].asText() to it["current"].asBoolean() }
+        val all = listOf("Squat" to true, "Squat (süre)" to true, "Plank" to false)
+        assertEquals(all, list(trainer))
+        assertEquals(emptyList(), list(student))
+        t.put("/api/relationships/$rel/program-sharing", trainer, mapOf("shared" to true))
+        assertEquals(all, list(student))
+    }
+
+    @Test
     fun `hesap silinince hic atanmamis programlar silinir, atanmis olan kalir`() {
         val trainer = "ph-silinen-hoca@ornek.com"
         val student = "ph-silinen-ogrenci@ornek.com"

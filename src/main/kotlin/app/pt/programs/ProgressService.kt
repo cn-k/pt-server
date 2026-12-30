@@ -16,6 +16,7 @@ import app.pt.db.generated.Tables.SESSIONS
 import app.pt.db.generated.Tables.SESSION_PARTICIPANTS
 import app.pt.db.generated.Tables.SESSION_WORKOUTS
 import app.pt.db.generated.Tables.SESSION_WORKOUT_EXERCISES
+import app.pt.db.generated.tables.records.RelationshipsRecord
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.RelationshipStatus
 import app.pt.sessions.SessionStatus
@@ -95,6 +96,15 @@ data class ExerciseSeries(
     val tags: List<ProgressTag>,
 )
 
+/** Atanmış programlardaki bir egzersiz; `key` [ExerciseSeries.key] ile aynıdır. `current`: güncel programda var. */
+data class ProgramExerciseRef(
+    val key: String,
+    val exerciseId: UUID,
+    val name: String,
+    val measureType: String,
+    val current: Boolean,
+)
+
 data class ProgressHistory(
     val weeks: Int,
     /** Dönemin ilk günü (pazartesi). */
@@ -102,6 +112,8 @@ data class ProgressHistory(
     /** Eskiden yeniye. */
     val workouts: List<WorkoutVolume>,
     val exercises: List<ExerciseSeries>,
+    /** Güncel ve geçmiş programlardaki egzersizler, güncel program önce; henüz yapılmamış olanlar da vardır. */
+    val programExercises: List<ProgramExerciseRef>,
 )
 
 /** Derslerde girilen setlerden antrenman gelişimi. Bağlantının iki tarafı da görür. */
@@ -115,7 +127,7 @@ class ProgressService(
      * haftasından bu haftaya kadar, en fazla [MAX_WEEKS] hafta.
      */
     fun history(me: User, relationshipId: UUID, weeks: Int?, all: Boolean = false): ProgressHistory {
-        requireViewer(me, relationshipId)
+        val rel = requireViewer(me, relationshipId)
         val requested = weeks ?: DEFAULT_WEEKS
         if (!all && requested !in 1..MAX_WEEKS) throw badRequest("invalid_weeks", "Hafta sayısı 1 ile $MAX_WEEKS arasında olmalı")
         val today = clock.instant().atZone(SessionRules.ZONE).toLocalDate()
@@ -141,12 +153,40 @@ class ProgressService(
                 val head = sets.first()
                 val points = sets.groupBy { it.sessionId }.values.map { point(it) }.sortedBy { it.startsAt }
                 ExerciseSeries(
-                    if (head.overridden) "$exerciseId:${head.measureType}" else exerciseId.toString(),
+                    seriesKey(exerciseId, head.measureType, head.overridden),
                     exerciseId, head.exerciseName, head.measureType, points, tags[exerciseId].orEmpty(),
                 )
             }
             .sortedWith(compareByDescending<ExerciseSeries> { it.sessions.size }.thenBy { it.name })
-        return ProgressHistory(n, from, volumes(rows).reversed(), exercises)
+        return ProgressHistory(n, from, volumes(rows).reversed(), exercises, programExercises(me, rel, exercises))
+    }
+
+    /** Hoca programı paylaşmadıysa öğrenci yalnızca zaten yaptığı egzersizleri görür. */
+    private fun programExercises(me: User, rel: RelationshipsRecord, done: List<ExerciseSeries>): List<ProgramExerciseRef> {
+        val all = ProgramHistory.contents(dsl, rel.id)
+            .flatMap { (current, program) ->
+                program.days.flatMap { it.exercises }.map { row ->
+                    val e = row.exercise
+                    val overridden = e.measureType != e.defaultMeasureType
+                    ProgramExerciseRef(
+                        seriesKey(e.id, e.measureType, overridden), e.id,
+                        seriesName(e.name, e.measureType, overridden), e.measureType, current,
+                    )
+                }
+            }
+            .distinctBy { it.key }
+        if (rel.studentId != me.id || (rel.status == RelationshipStatus.ACTIVE && rel.programShared)) return all
+        val known = done.map { it.key }.toSet()
+        return all.filter { it.key in known }
+    }
+
+    private fun seriesKey(exerciseId: UUID, measureType: String, overridden: Boolean): String =
+        if (overridden) "$exerciseId:$measureType" else exerciseId.toString()
+
+    private fun seriesName(name: String, measureType: String, overridden: Boolean): String = when {
+        !overridden -> name
+        measureType == MeasureType.TIME -> "$name (süre)"
+        else -> "$name (tekrar)"
     }
 
     private fun tagsFor(me: User, exerciseIds: List<UUID>): Map<UUID, List<ProgressTag>> =
@@ -179,9 +219,10 @@ class ProgressService(
     }
 
     /** Antrenman verisinde olduğu gibi: bağlantı bitince hoca göremez, öğrenci görür. */
-    private fun requireViewer(me: User, relationshipId: UUID) {
+    private fun requireViewer(me: User, relationshipId: UUID): RelationshipsRecord {
         val rel = relationships.requireParty(me, relationshipId)
         if (rel.trainerId == me.id && rel.status != RelationshipStatus.ACTIVE) throw forbidden()
+        return rel
     }
 
     /** Setleri girilmiş, yapılmış dersler; en yeniden eskiye. */
@@ -224,17 +265,14 @@ class ProgressService(
             .fetch()
             .map {
                 val override = it.get(SESSION_WORKOUT_EXERCISES.MEASURE_TYPE)
+                val measureType = override ?: it.get(EXERCISES.MEASURE_TYPE)
                 SetRow(
                     sessionId = it.get(SESSIONS.ID),
                     startsAt = it.get(SESSIONS.STARTS_AT),
                     workoutName = it.get(SESSION_WORKOUTS.NAME),
                     exerciseId = it.get(EXERCISES.ID),
-                    exerciseName = it.get(EXERCISES.NAME) + when (override) {
-                        null -> ""
-                        MeasureType.TIME -> " (süre)"
-                        else -> " (tekrar)"
-                    },
-                    measureType = override ?: it.get(EXERCISES.MEASURE_TYPE),
+                    exerciseName = seriesName(it.get(EXERCISES.NAME), measureType, override != null),
+                    measureType = measureType,
                     overridden = override != null,
                     weightKg = it.get(LOGGED_SETS.WEIGHT_KG),
                     reps = it.get(LOGGED_SETS.REPS),
