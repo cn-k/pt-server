@@ -5,6 +5,8 @@ Kurulum, çalıştırma ve API tablosu için README.md'ye bakın; bu dosya karar
 
 Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajları Türkçe.
 
+Yapılacaklar listesi mobil depoda: `../../react-native/pt-mobile/TODO.md` (mobil ve backend için ortak). Kullanıcı "to-do" ya da "yapılacaklar" derse o dosyayı okuyun, yeni maddeyi oraya ekleyin.
+
 ## Ürün kararları (değiştirmeden önce kullanıcıya sorun)
 
 - Roller: kurum (zincir) → salon (şube) → hoca → öğrenci. Hoca birden fazla salonda çalışabilir, bağımsız hoca olabilir,
