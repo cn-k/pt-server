@@ -15,6 +15,7 @@ import app.pt.db.generated.Tables.GYM_MEMBERS
 import app.pt.db.generated.Tables.GYM_STUDENTS
 import app.pt.db.generated.Tables.USERS
 import app.pt.db.generated.tables.records.UsersRecord
+import app.pt.nutrition.NutritionService
 import org.jooq.DSLContext
 import org.jooq.exception.DataAccessException
 import org.jooq.impl.DSL
@@ -194,6 +195,7 @@ class UserService(private val dsl: DSLContext, private val linkDevAccounts: Bool
                 // Açık rıza geri alınınca ölçümler işlenmez: hepsi silinir.
                 tx.deleteFrom(BODY_MEASUREMENTS).where(BODY_MEASUREMENTS.USER_ID.eq(user.id)).execute()
                 tx.deleteFrom(PARQ_RESPONSES).where(PARQ_RESPONSES.USER_ID.eq(user.id)).execute()
+                NutritionService.deleteFor(tx, user.id)
             }
             val update = tx.update(USERS)
                 .set(USERS.DISPLAY_NAME, name ?: user.displayName)

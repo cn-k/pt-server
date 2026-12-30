@@ -1,0 +1,64 @@
+# Ev yemekleri: Ad | pişmiş toplam gram | malzemeler (gram) | porsiyonlar. Miktarlar tahminidir; kaloriyi en çok yağ belirler.
+[Çorba]
+Mercimek çorbası|1500|kırmızı mercimek=200;soğan=100;havuç=70;un=15;salça=15;zeytinyağı=40|1 kepçe=120;1 kase=250
+Ezogelin çorbası|1500|kırmızı mercimek=140;bulgur=40;pirinç=40;soğan=100;salça=30;tereyağı=40|1 kepçe=120;1 kase=250
+Yayla çorbası|1500|yoğurt=500;pirinç=80;un=25;yumurta=50;tereyağı=30|1 kepçe=120;1 kase=250
+Tavuk suyu çorba|1500|çiğ tavuk göğsü=250;kuru makarna=80;un=20;tereyağı=25;havuç=70|1 kepçe=120;1 kase=250
+Domates çorbası|1500|domates=800;un=45;tereyağı=40;süt=200;salça=20|1 kepçe=120;1 kase=250
+Tarhana çorbası|1500|un=90;yoğurt=100;domates=60;biber=40;soğan=40;salça=15;tereyağı=35|1 kepçe=120;1 kase=250
+[Yemek]
+Pirinç pilavı|1100|pirinç=350;tereyağı=30;ayçiçek yağı=25|1 porsiyon=160
+Bulgur pilavı|1250|bulgur=350;soğan=100;domates=150;biber=50;salça=20;zeytinyağı=50|1 porsiyon=180
+Menemen|520|yumurta=200;domates=300;biber=100;zeytinyağı=30|1 porsiyon=250
+Peynirli omlet|140|yumurta=100;beyaz peynir=35;tereyağı=8|1 porsiyon=140
+Sucuklu yumurta|150|yumurta=100;sucuk=40;tereyağı=5|1 porsiyon=150
+Izgara köfte|500|çiğ kıyma=500;ekmek=50;soğan=80;yumurta=50|1 adet=35;1 porsiyon=140
+Kuru fasulye|1300|haşlanmış kuru fasulye=750;soğan=120;salça=40;zeytinyağı=60;biber=50|1 porsiyon=250
+Etli kuru fasulye|1500|haşlanmış kuru fasulye=750;kuşbaşı dana=250;soğan=120;salça=40;zeytinyağı=50|1 porsiyon=250
+Nohut yemeği|1300|haşlanmış nohut=750;soğan=120;salça=40;zeytinyağı=60|1 porsiyon=250
+Yeşil mercimek yemeği|1300|yeşil mercimek=250;soğan=120;salça=30;havuç=80;zeytinyağı=50|1 porsiyon=250
+Zeytinyağlı barbunya|1200|haşlanmış barbunya=650;soğan=120;havuç=100;domates=150;zeytinyağı=80|1 porsiyon=200
+Zeytinyağlı taze fasulye|1000|taze fasulye=700;domates=250;soğan=120;zeytinyağı=70;şeker=5|1 porsiyon=200
+Zeytinyağlı pırasa|1000|pırasa=750;havuç=120;pirinç=30;zeytinyağı=70;şeker=5|1 porsiyon=200
+Zeytinyağlı yaprak sarma|1100|asma yaprağı=200;pirinç=250;soğan=300;zeytinyağı=110|1 adet=25
+Etli yaprak sarma|1100|asma yaprağı=200;pirinç=120;çiğ kıyma=350;soğan=150;salça=20;tereyağı=20|1 adet=25
+Etli lahana sarma|1300|beyaz lahana=700;pirinç=130;çiğ kıyma=350;soğan=150;salça=30;tereyağı=20|1 adet=40
+Etli biber dolması|1300|biber=600;pirinç=130;çiğ kıyma=350;soğan=150;salça=30;domates=150;zeytinyağı=20|1 adet=130
+Karnıyarık|1100|patlıcan=900;çiğ kıyma=250;soğan=120;domates=200;biber=80;ayçiçek yağı=90|1 adet=220
+İmam bayıldı|1000|patlıcan=900;soğan=300;domates=250;biber=60;zeytinyağı=100|1 adet=200
+Musakka|1300|patlıcan=900;çiğ kıyma=300;soğan=120;domates=250;salça=20;ayçiçek yağı=90|1 porsiyon=250
+Türlü|1400|patlıcan=300;kabak=300;çiğ patates=300;taze fasulye=200;domates=250;soğan=120;zeytinyağı=70|1 porsiyon=250
+Etli bamya|1100|bamya=500;kuşbaşı dana=250;domates=250;soğan=120;zeytinyağı=50|1 porsiyon=220
+Kıymalı ıspanak|1000|ıspanak=1000;çiğ kıyma=150;soğan=120;pirinç=30;salça=20;zeytinyağı=40|1 porsiyon=220
+Kıymalı patates yemeği|1300|çiğ patates=900;çiğ kıyma=200;soğan=120;salça=30;zeytinyağı=40|1 porsiyon=250
+Et sote|700|kuşbaşı dana=600;soğan=150;biber=150;domates=200;zeytinyağı=40|1 porsiyon=200
+Tavuk sote|750|çiğ tavuk göğsü=600;soğan=120;biber=150;domates=200;zeytinyağı=40|1 porsiyon=200
+Hünkar beğendi|1400|kuşbaşı dana=500;patlıcan=800;süt=400;un=40;tereyağı=70;kaşar peyniri=50;domates=150;soğan=100|1 porsiyon=300
+Kıymalı makarna|1000|haşlanmış makarna=750;çiğ kıyma=200;soğan=80;salça=30;ayçiçek yağı=20|1 porsiyon=250
+Mantı (yoğurtlu)|1300|un=350;yumurta=50;çiğ kıyma=200;soğan=80;yoğurt=350;tereyağı=40|1 porsiyon=300
+İskender|450|et döner=150;pide=100;yoğurt=100;tereyağı=20;salça=15;domates=60|1 porsiyon=450
+Mücver|600|kabak=500;yumurta=100;un=80;beyaz peynir=50;ayçiçek yağı=60|1 adet=50
+[Hamur işi]
+Peynirli börek|900|yufka=500;beyaz peynir=250;yumurta=100;süt=150;ayçiçek yağı=80|1 dilim=120
+Kıymalı börek|950|yufka=500;çiğ kıyma=300;soğan=150;yumurta=100;süt=100;ayçiçek yağı=80|1 dilim=120
+Ispanaklı börek|1000|yufka=500;ıspanak=500;soğan=120;yumurta=100;süt=100;ayçiçek yağı=90|1 dilim=120
+Peynirli poğaça|850|un=500;yoğurt=125;ayçiçek yağı=100;tereyağı=60;yumurta=50;beyaz peynir=150|1 adet=70
+Peynirli gözleme|480|un=250;beyaz peynir=130;tereyağı=25|1 adet=240
+Lahmacun|600|un=330;çiğ kıyma=200;soğan=100;domates=120;biber=60;salça=15|1 adet=120
+Kıymalı pide|800|un=450;çiğ kıyma=250;soğan=100;domates=120;biber=60;tereyağı=20|1 adet=300
+Kaşarlı tost|130|ekmek=80;kaşar peyniri=45;tereyağı=8|1 adet=130
+[Salata ve meze]
+Çoban salata|600|domates=250;salatalık=200;soğan=60;biber=50;zeytinyağı=30;limon suyu=15|1 kase=200
+Mevsim salata (yağlı)|400|marul=200;havuç=70;domates=100;zeytinyağı=20;limon suyu=10|1 kase=150
+Cacık|700|yoğurt=400;salatalık=200;zeytinyağı=10|1 kase=200
+Kısır|900|bulgur=250;salça=40;domates=120;salatalık=80;maydanoz=40;zeytinyağı=60;limon suyu=40|1 porsiyon=150
+Mercimek köftesi|900|kırmızı mercimek=200;bulgur=180;soğan=120;salça=30;zeytinyağı=60|1 adet=30
+Humus|600|haşlanmış nohut=400;tahin=80;zeytinyağı=30;limon suyu=50|1 yemek kaşığı=25;1 porsiyon=100
+[Tatlı ve atıştırmalık]
+Sütlaç|1200|süt=1000;pirinç=80;şeker=150;nişasta=20|1 kase=200
+Cevizli baklava|1250|yufka=400;ceviz=200;tereyağı=150;şeker=400|1 dilim=45
+Revani|1300|irmik=170;un=120;yoğurt=200;yumurta=150;ayçiçek yağı=100;şeker=500|1 dilim=100
+İrmik helvası|1000|irmik=250;tereyağı=125;şeker=250;süt=500|1 porsiyon=120
+[İçecek]
+Ayran (sade)|1000|yoğurt=600|1 su bardağı=200
+Sütlü kahve (şekersiz)|250|süt=200|1 fincan=250

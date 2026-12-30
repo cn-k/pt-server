@@ -14,6 +14,7 @@ import app.pt.db.generated.Tables.TRAINER_AVAILABILITY
 import app.pt.db.generated.Tables.USERS
 import app.pt.gyms.GymLinks
 import app.pt.gyms.GymService
+import app.pt.nutrition.NutritionService
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.TrainerNoteService
 import org.jooq.DSLContext
@@ -22,7 +23,7 @@ import java.time.OffsetDateTime
 
 /**
  * Hesap silme. Kişi kaydı anonimleştirilir: ad soyad "(hesap silindi)" ekiyle kalır, böylece hocanın geçmiş
- * dersleri, paketleri ve gelirleri bozulmaz. E-posta, telefon, doğum tarihi, cinsiyet, ölçümler ve hoca notları silinir;
+ * dersleri, paketleri ve gelirleri bozulmaz. E-posta, telefon, doğum tarihi, cinsiyet, ölçümler, beslenme kayıtları ve hoca notları silinir;
  * aktif çalışmalar biter. Aynı e-postayla yeniden kayıt olan kişi boş, yeni bir hesapla başlar.
  */
 class AccountService(
@@ -40,6 +41,7 @@ class AccountService(
             tx.deleteFrom(EXERCISE_TAGS).where(EXERCISE_TAGS.OWNER_ID.eq(me.id)).execute()
             tx.deleteFrom(TAGS).where(TAGS.OWNER_ID.eq(me.id)).execute()
             tx.deleteFrom(PARQ_RESPONSES).where(PARQ_RESPONSES.USER_ID.eq(me.id)).execute()
+            NutritionService.deleteFor(tx, me.id)
             tx.deleteFrom(AVAILABILITY_WEEKS).where(AVAILABILITY_WEEKS.TRAINER_ID.eq(me.id)).execute()
             tx.deleteFrom(TRAINER_AVAILABILITY).where(TRAINER_AVAILABILITY.TRAINER_ID.eq(me.id)).execute()
             tx.deleteFrom(RELATIONSHIP_REQUEST_ATTEMPTS).where(RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID.eq(me.id)).execute()

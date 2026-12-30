@@ -15,6 +15,8 @@ import app.pt.gyms.GymService
 import app.pt.health.ParqService
 import app.pt.measurements.MeasurementService
 import app.pt.notifications.ExpoPushSender
+import app.pt.nutrition.FoodService
+import app.pt.nutrition.NutritionService
 import app.pt.notifications.NotificationService
 import app.pt.notifications.PushSender
 import app.pt.programs.ProgramService
@@ -60,9 +62,11 @@ fun appModule(config: AppConfig, database: Database, clock: Clock = Clock.system
     single { GymReportService(get(), get(), get(), get(), get()) }
     single { GymManagerService(get(), get(), get()) }
     single { TrainerNoteService(get(), get(), get()) }
+    single { FoodService(get(), get()) }
+    single { NutritionService(get(), get(), get(), config.nutritionTrainerTargets) }
     single { AccountService(get(), get(), get()) }
     single<PushSender> { ExpoPushSender(config.expoAccessToken) }
     single { NotificationService(get(), get(), get()) }
-    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), app.pt.web.PublicPages(config.publicInfo), app.pt.web.AppVersionGate(config.minAppVersion)) }
+    single { ApiServer(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), app.pt.web.PublicPages(config.publicInfo), app.pt.web.AppVersionGate(config.minAppVersion)) }
     single { Jobs(get(), get(), get(), get()) }
 }

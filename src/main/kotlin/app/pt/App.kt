@@ -42,6 +42,16 @@ import app.pt.notifications.NotificationService
 import app.pt.notifications.PushTokenRequest
 import app.pt.notifications.ReadNotificationsRequest
 import app.pt.notifications.UpdateNotificationSettingsRequest
+import app.pt.nutrition.ApproveTargetRequest
+import app.pt.nutrition.CopyDayRequest
+import app.pt.nutrition.FoodInput
+import app.pt.nutrition.FoodLogRequest
+import app.pt.nutrition.FoodService
+import app.pt.nutrition.NutritionService
+import app.pt.nutrition.NutritionSetupRequest
+import app.pt.nutrition.NutritionSharingRequest
+import app.pt.nutrition.NutritionWeightRequest
+import app.pt.nutrition.TrainerTargetRequest
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
 import app.pt.programs.CreateTagRequest
@@ -132,6 +142,8 @@ class ApiServer(
     private val gymReports: GymReportService,
     private val gymManagers: GymManagerService,
     private val trainerNotes: TrainerNoteService,
+    private val foods: FoodService,
+    private val nutrition: NutritionService,
     private val publicPages: app.pt.web.PublicPages = app.pt.web.PublicPages(app.pt.web.PublicInfo()),
     private val versionGate: app.pt.web.AppVersionGate = app.pt.web.AppVersionGate(null),
 ) {
@@ -541,6 +553,51 @@ class ApiServer(
         }
         app.delete("/api/sessions/{id}/workout/exercises/{exerciseId}/sets/{setIndex}") { ctx ->
             ctx.json(workouts.deleteSet(ctx.user(), ctx.uuidParam("id"), ctx.uuidParam("exerciseId"), ctx.intParam("setIndex"), ctx.studentParam()))
+        }
+
+        app.get("/api/foods") { ctx -> ctx.json(foods.list(ctx.user())) }
+        app.post("/api/foods") { ctx -> ctx.status(201).json(foods.create(ctx.user(), ctx.body<FoodInput>())) }
+        app.put("/api/foods/{id}") { ctx -> ctx.json(foods.update(ctx.user(), ctx.uuidParam("id"), ctx.body<FoodInput>())) }
+        app.delete("/api/foods/{id}") { ctx ->
+            foods.delete(ctx.user(), ctx.uuidParam("id"))
+            ctx.status(204)
+        }
+
+        app.get("/api/nutrition") { ctx -> ctx.json(nutrition.overview(ctx.user())) }
+        app.post("/api/nutrition/calculate") { ctx -> ctx.json(nutrition.calculate(ctx.user(), ctx.body<NutritionSetupRequest>())) }
+        app.put("/api/nutrition") { ctx -> ctx.json(nutrition.setup(ctx.user(), ctx.body<NutritionSetupRequest>())) }
+        app.delete("/api/nutrition") { ctx -> ctx.json(nutrition.stop(ctx.user())) }
+        app.put("/api/nutrition/sharing") { ctx -> ctx.json(nutrition.updateSharing(ctx.user(), ctx.body<NutritionSharingRequest>())) }
+        app.post("/api/nutrition/weight") { ctx -> ctx.json(nutrition.addWeight(ctx.user(), ctx.body<NutritionWeightRequest>())) }
+        app.post("/api/nutrition/target/keep") { ctx -> ctx.json(nutrition.keepTarget(ctx.user())) }
+        app.get("/api/nutrition/recent") { ctx -> ctx.json(nutrition.recent(ctx.user())) }
+        app.get("/api/nutrition/days/{date}") { ctx -> ctx.json(nutrition.day(ctx.user(), parseDate(ctx.pathParam("date")))) }
+        app.post("/api/nutrition/days/{date}/copy") { ctx ->
+            ctx.json(nutrition.copyDay(ctx.user(), parseDate(ctx.pathParam("date")), ctx.body<CopyDayRequest>()))
+        }
+        app.post("/api/nutrition/log") { ctx -> ctx.status(201).json(nutrition.log(ctx.user(), ctx.body<FoodLogRequest>())) }
+        app.put("/api/nutrition/log/{id}") { ctx ->
+            ctx.json(nutrition.updateLog(ctx.user(), ctx.uuidParam("id"), ctx.body<FoodLogRequest>()))
+        }
+        app.delete("/api/nutrition/log/{id}") { ctx ->
+            nutrition.deleteLog(ctx.user(), ctx.uuidParam("id"))
+            ctx.status(204)
+        }
+
+        app.get("/api/relationships/{id}/nutrition") { ctx ->
+            ctx.json(nutrition.forTrainer(ctx.user(), ctx.uuidParam("id"), ctx.queryParam("days")?.toIntOrNull() ?: 14))
+        }
+        app.get("/api/relationships/{id}/nutrition/days/{date}") { ctx ->
+            ctx.json(nutrition.dayForTrainer(ctx.user(), ctx.uuidParam("id"), parseDate(ctx.pathParam("date"))))
+        }
+        app.put("/api/relationships/{id}/nutrition/target") { ctx ->
+            ctx.json(nutrition.setByTrainer(ctx.user(), ctx.uuidParam("id"), ctx.body<TrainerTargetRequest>()))
+        }
+        app.post("/api/relationships/{id}/nutrition/target/approve") { ctx ->
+            ctx.json(nutrition.approve(ctx.user(), ctx.uuidParam("id"), ctx.body<ApproveTargetRequest>()))
+        }
+        app.post("/api/relationships/{id}/nutrition/target/keep") { ctx ->
+            ctx.json(nutrition.keepByTrainer(ctx.user(), ctx.uuidParam("id")))
         }
 
         app.exception(ApiException::class.java) { e, ctx ->

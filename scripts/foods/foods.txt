@@ -1,0 +1,183 @@
+# Ad | USDA FDC no | porsiyonlar (ad=gram). FDC no önünde ~ varsa birebir aynı ürün değil, en yakın üründür (usda_similar).
+[Kahvaltılık]
+Haşlanmış yumurta|173424|1 adet=50
+Sahanda yumurta|173423|1 adet=46
+Sade omlet|172185|2 yumurtalı=120
+Yumurta beyazı|172183|1 adet=33
+Beyaz peynir|~173420|1 dilim=30
+Kaşar peyniri|~171241|1 dilim=20
+Lor peyniri|~172181|1 yemek kaşığı=20;1 kase=100
+Labne / krem peynir|~173418|1 yemek kaşığı=20
+Cottage peyniri|172179|1 kase=150
+Mozzarella|170845|1 dilim=30
+Cheddar peyniri|170899|1 dilim=20
+Siyah zeytin|~169094|5 adet=20
+Yeşil zeytin|169096|5 adet=20
+Tereyağı|173410|1 tatlı kaşığı=5;1 yemek kaşığı=14
+Bal|169640|1 tatlı kaşığı=7;1 yemek kaşığı=21
+Reçel|169641|1 yemek kaşığı=20
+Fıstık ezmesi (şekersiz)|172470|1 yemek kaşığı=16
+Tahin|170189|1 yemek kaşığı=15
+Pekmez|~168820|1 yemek kaşığı=20
+Yulaf ezmesi (kuru)|173904|1 yemek kaşığı=8;1 kase=40
+Mısır gevreği|174648|1 kase=30
+Granola|171646|1 kase=50
+Pankek|175009|1 adet=40
+Kruvasan|174987|1 adet=57
+[Ekmek]
+Beyaz ekmek|174924|1 dilim=30
+Tam buğday ekmeği|172688|1 dilim=32
+Pide / bazlama|~174915|1 dilim=60;1 adet=120
+Tam buğday pidesi|174916|1 adet=64
+Lavaş|~175037|1 adet=60
+Hamburger ekmeği|172796|1 adet=50
+Tuzlu kraker|172746|5 adet=15
+Grissini|174929|5 adet=30
+Simit|~174899|1 adet=100
+[Et ve tavuk]
+Izgara tavuk göğsü|171477|1 porsiyon=150
+Tavuk but (derisiz)|171069|1 porsiyon=120
+Tavuk baget (derisiz)|172376|1 adet=45
+Tavuk kanat (derili)|173630|1 adet=35
+Haşlanmış tavuk göğsü|171478|1 porsiyon=150
+Tavuk nugget|172112|1 adet=17
+Hindi göğsü|171496|1 porsiyon=150
+Dana biftek (yağsız)|168634|1 porsiyon=150
+Dana bonfile|171811|1 porsiyon=150
+Izgara kıyma köftesi (sade)|174032|1 adet=40
+Kavrulmuş yağsız kıyma|171794|1 yemek kaşığı=15;1 porsiyon=100
+Kuzu but (yağsız)|174314|1 porsiyon=150
+Dana ciğer (tavada)|168627|1 porsiyon=120
+Et döner|~172544|1 porsiyon=100
+Tavuk döner|~171069|1 porsiyon=100
+Sucuk|~174582|4 dilim=30
+Sosis (dana)|~170606|1 adet=40
+Salam (dana)|172935|1 dilim=15
+Pastırma|~170204|1 dilim=8
+Hindi füme|~168092|1 dilim=20
+[Balık]
+Somon|175168|1 porsiyon=150
+Alabalık|173718|1 porsiyon=150
+Levrek|173694|1 porsiyon=150
+Uskumru|175120|1 porsiyon=120
+Hamsi (çiğ ağırlık)|174182|1 porsiyon=150
+Sardalya (konserve)|175139|1 kutu=90
+Ton balığı (suda)|173709|1 kutu=120
+Ton balığı (yağda, süzülmüş)|173708|1 kutu=120
+Karides|171971|1 porsiyon=100
+Midye (haşlanmış)|174217|1 porsiyon=100
+[Tahıl]
+Haşlanmış pirinç (yağsız)|168878|1 kase=160
+Haşlanmış esmer pirinç|169704|1 kase=160
+Haşlanmış bulgur (yağsız)|170287|1 kase=180
+Kuskus|169700|1 kase=160
+Kinoa|168917|1 kase=185
+Haşlanmış makarna (sade)|169737|1 kase=140
+Tam buğday makarna|168910|1 kase=140
+Erişte (haşlanmış)|169732|1 kase=160
+[Baklagil]
+Haşlanmış mercimek|172421|1 kase=200
+Haşlanmış nohut|173757|1 kase=165
+Haşlanmış kuru fasulye|175203|1 kase=180
+Haşlanmış barbunya|~175194|1 kase=180
+Haşlanmış bezelye|170420|1 kase=160
+Haşlanmış iç bakla|173753|1 kase=170
+Soya fasulyesi (haşlanmış)|174271|1 kase=170
+Tofu|173788|1 porsiyon=100
+Falafel|172455|1 adet=17
+[Sebze]
+Domates|170457|1 adet=120
+Salatalık|168409|1 adet=120
+Marul|169247|1 kase=50
+Havuç|170393|1 adet=60
+Kuru soğan|170000|1 adet=100
+Yeşil biber|170427|1 adet=30
+Kırmızı biber|170108|1 adet=120
+Haşlanmış brokoli|169967|1 kase=150
+Haşlanmış karnabahar|170397|1 kase=125
+Haşlanmış ıspanak|168463|1 kase=180
+Haşlanmış kabak|169292|1 kase=180
+Mantar|169251|1 kase=70
+Roka|169387|1 kase=20
+Beyaz lahana|169975|1 kase=70
+Haşlanmış patates|170440|1 adet=150
+Fırında patates|170033|1 adet=150
+Patates püresi|170493|1 kase=200
+Patates kızartması|170698|1 porsiyon=120
+Tatlı patates (fırında)|168483|1 adet=150
+Haşlanmış mısır|169999|1 adet=100
+Salatalık turşusu|168558|1 porsiyon=50
+[Meyve]
+Muz|173944|1 adet=118
+Elma|171688|1 adet=180
+Portakal|169097|1 adet=140
+Mandalina|169105|1 adet=80
+Greyfurt|174676|1 yarım=120
+Çilek|167762|1 kase=150
+Kiraz|171719|1 kase=140
+Kayısı|171697|1 adet=35
+Şeftali|169928|1 adet=150
+Armut|169118|1 adet=170
+Erik|169949|1 adet=65
+Üzüm|174683|1 kase=150
+Karpuz|167765|1 dilim=280
+Kavun|169092|1 dilim=150
+Kivi|168153|1 adet=75
+Ananas|169124|1 dilim=85
+Mango|169910|1 adet=200
+Avokado|171705|1 yarım=80
+Nar|169134|1 kase=90
+İncir (taze)|173021|1 adet=50
+İncir (kuru)|174665|1 adet=20
+Kayısı (kuru)|173941|1 adet=8
+Hurma|168191|1 adet=20
+Kuru üzüm|168165|1 yemek kaşığı=10
+Yaban mersini|171711|1 kase=100
+[Kuruyemiş]
+Badem|170567|10 adet=12
+Ceviz|170187|1 tam adet=8
+Fındık|170581|10 adet=14
+Antep fıstığı (iç)|170185|10 adet=6
+Kaju|170571|10 adet=15
+Yer fıstığı|173806|1 avuç=30
+Ay çekirdeği (iç)|170563|1 avuç=30
+Kabak çekirdeği (iç)|170557|1 avuç=30
+Kestane|170190|1 adet=10
+Chia tohumu|170554|1 yemek kaşığı=12
+Keten tohumu|169414|1 yemek kaşığı=10
+[Süt ürünleri]
+Yoğurt (tam yağlı)|171284|1 kase=200
+Yoğurt (yağsız)|170887|1 kase=200
+Süzme yoğurt|171304|1 yemek kaşığı=30;1 kase=200
+Süt (tam yağlı)|171265|1 su bardağı=200
+Süt (yarım yağlı)|171267|1 su bardağı=200
+Süt (yağsız)|173432|1 su bardağı=200
+Kefir|170904|1 su bardağı=200
+Kakaolu süt|170880|1 su bardağı=200
+Badem sütü (şekersiz)|174832|1 su bardağı=200
+Whey protein tozu|173180|1 ölçek=30
+[Yağ ve sos]
+Zeytinyağı|171413|1 tatlı kaşığı=5;1 yemek kaşığı=14
+Ayçiçek yağı|171025|1 tatlı kaşığı=5;1 yemek kaşığı=14
+Mayonez|171009|1 yemek kaşığı=14
+Ketçap|168556|1 yemek kaşığı=15
+Şeker|169655|1 küp=3;1 tatlı kaşığı=5
+[Tatlı ve atıştırmalık]
+Bitter çikolata (%70)|170273|1 kare=10
+Sütlü çikolata|167587|1 kare=6;1 paket=40
+Tahin helvası|167996|1 dilim=40
+Vanilyalı dondurma|167575|1 top=60
+Tereyağlı bisküvi|174950|1 adet=8
+Kakaolu kek|172697|1 dilim=70
+Cheesecake|172711|1 dilim=125
+Patates cipsi|169677|1 küçük paket=30
+Patlamış mısır (yağsız)|170246|1 kase=8
+[Fast food]
+Pizza (peynirli)|173292|1 dilim=105
+Hamburger (sade)|170693|1 adet=100
+[İçecek]
+Çay (şekersiz)|173227|1 çay bardağı=100
+Filtre kahve (şekersiz)|171890|1 fincan=200
+Portakal suyu (taze)|169098|1 su bardağı=200
+Kola|174852|1 kutu=330
+Bira|168746|1 şişe=500

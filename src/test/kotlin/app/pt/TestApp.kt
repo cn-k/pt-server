@@ -22,6 +22,8 @@ import app.pt.relationships.InviteService
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.TrainerNoteService
 import app.pt.notifications.NotificationService
+import app.pt.nutrition.FoodService
+import app.pt.nutrition.NutritionService
 import app.pt.notifications.PushMessage
 import app.pt.notifications.PushResult
 import app.pt.notifications.PushSender
@@ -72,7 +74,7 @@ object TestDatabase {
  * Test sunucusu: test veritabanını her test sınıfında SİLİP baştan kurar.
  * Bu yüzden TEST_DATABASE_URL (verilirse) asla geliştirme veya canlı veritabanını göstermemeli.
  */
-class TestApp(minAppVersion: String? = null) : AutoCloseable {
+class TestApp(minAppVersion: String? = null, nutritionTrainerTargets: Boolean = true) : AutoCloseable {
     val clock = MutableClock()
     val database: Database
     val sessions: SessionService
@@ -114,6 +116,8 @@ class TestApp(minAppVersion: String? = null) : AutoCloseable {
             GymReportService(database.dsl, gyms, schedule, credits, clock),
             GymManagerService(database.dsl, gyms, clock),
             TrainerNoteService(database.dsl, relationships, clock),
+            FoodService(database.dsl, clock),
+            NutritionService(database.dsl, relationships, clock, nutritionTrainerTargets),
             versionGate = AppVersionGate(minAppVersion),
         ).create().start(0)
         baseUrl = "http://localhost:${app.port()}"

@@ -1,0 +1,46 @@
+# TürKomp'tan alınanlar: Ad | sayfa adresinin sonundaki no | porsiyonlar. foods.txt'te aynı adda ~ yemek varsa onun değerini değiştirir.
+# Kullanım koşulları: https://turkomp.tarimorman.gov.tr/useofdata (kaynak gösterilir; ticari yazılımda ücretli sözleşme gerekir).
+[Kahvaltılık]
+Beyaz peynir|8|
+Kaşar peyniri|11|
+Siyah zeytin|388|
+Pekmez|528|
+Eski kaşar|12|1 dilim=20
+Tulum peyniri|566|1 dilim=30
+Çökelek|552|1 yemek kaşığı=15
+Kakaolu fındık kreması|607|1 yemek kaşığı=20
+[Ekmek]
+Pide / bazlama|677|
+Lavaş|678|
+Simit|623|
+Ramazan pidesi|581|1 dilim=60
+Kepekli ekmek|127|1 dilim=30
+Çavdar ekmeği|124|1 dilim=30
+Galeta|665|5 adet=30
+[Et ve tavuk]
+Et döner|615|
+Sucuk|741|
+Sosis (dana)|765|
+Pastırma|474|
+Cağ kebabı|612|1 şiş=70
+Kavurma|617|1 porsiyon=100
+[Balık]
+Çipura (çiğ ağırlık)|511|1 porsiyon=150
+[Kuruyemiş]
+Leblebi|583|1 avuç=30
+[Yağ ve sos]
+Nar ekşisi|473|1 yemek kaşığı=15
+[Tatlı ve atıştırmalık]
+Fıstıklı baklava|463|1 dilim=45
+Lokum (sade)|644|1 adet=12
+Kazandibi|635|1 porsiyon=150
+Keşkül|632|1 kase=180
+Muhallebi|629|1 kase=180
+Aşure|609|1 kase=200
+Maraş dondurması|587|1 top=60
+Üzüm pestili|536|1 parça=20
+Pişmaniye|496|1 adet=20
+Petit beurre bisküvi|115|1 adet=5
+[İçecek]
+Boza|465|1 su bardağı=200
+Şalgam suyu|481|1 su bardağı=200

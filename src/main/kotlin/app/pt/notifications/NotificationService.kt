@@ -47,6 +47,8 @@ data class NotificationView(
     val sessionId: UUID?,
     val classId: UUID?,
     val parqRelationshipId: UUID?,
+    /** Beslenme hedefi: hocada öğrencinin beslenme ekranı, öğrencide kendi Beslenme ekranı açılır. */
+    val nutritionRelationshipId: UUID?,
 )
 
 data class UnreadCount(val count: Int)
@@ -105,6 +107,7 @@ class NotificationService(
                 sessionId = it.sessionId?.takeIf { id -> id !in classIds },
                 classId = it.sessionId?.takeIf { id -> id in classIds },
                 parqRelationshipId = it.relationshipId,
+                nutritionRelationshipId = it.nutritionRelationshipId,
             )
         }
     }
@@ -227,6 +230,7 @@ class NotificationService(
             val data = buildMap {
                 n.sessionId?.let { put(if (it in classIds) "classId" else "sessionId", it.toString()) }
                 n.relationshipId?.let { put("parqRelationshipId", it.toString()) }
+                n.nutritionRelationshipId?.let { put("nutritionRelationshipId", it.toString()) }
             }
             tokens[n.userId].orEmpty().map { PushMessage(it, n.title, n.body, data) }
         }
@@ -317,6 +321,7 @@ class NotificationService(
             relationshipId: UUID? = null,
             push: Boolean = true,
             forManager: Boolean = false,
+            nutritionRelationshipId: UUID? = null,
         ) {
             tx.insertInto(NOTIFICATION_OUTBOX)
                 .set(NOTIFICATION_OUTBOX.ID, UUID.randomUUID())
@@ -325,6 +330,7 @@ class NotificationService(
                 .set(NOTIFICATION_OUTBOX.BODY, body.take(500))
                 .set(NOTIFICATION_OUTBOX.SESSION_ID, sessionId)
                 .set(NOTIFICATION_OUTBOX.RELATIONSHIP_ID, relationshipId)
+                .set(NOTIFICATION_OUTBOX.NUTRITION_RELATIONSHIP_ID, nutritionRelationshipId)
                 .set(NOTIFICATION_OUTBOX.SENT_AT, if (push) null else OffsetDateTime.now())
                 .set(NOTIFICATION_OUTBOX.FOR_MANAGER, forManager)
                 .execute()

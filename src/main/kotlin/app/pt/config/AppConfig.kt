@@ -24,6 +24,11 @@ data class AppConfig(
     val expoAccessToken: String? = null,
     /** Bundan eski uygulama sürümleri API'ye girmez (426); boşsa kontrol kapalı. Ortam değişkeni `MIN_APP_VERSION`. */
     val minAppVersion: String? = null,
+    /**
+     * Hoca beslenme hedefi koyup onaylayabilir mi; kapalıysa yalnızca görür. Hukukçu onayı beklendiği için canlıda
+     * `NUTRITION_TRAINER_TARGETS=true` verilmedikçe kapalıdır, diğer ortamlarda açıktır.
+     */
+    val nutritionTrainerTargets: Boolean = true,
     /** Herkese açık sayfalarda görünen bilgiler (gizlilik, hesap silme, davet). */
     val publicInfo: app.pt.web.PublicInfo = app.pt.web.PublicInfo(),
 ) {
@@ -59,6 +64,8 @@ data class AppConfig(
                 inviteLinkBase = env["INVITE_LINK_BASE"] ?: "fitle://invite",
                 expoAccessToken = env["EXPO_ACCESS_TOKEN"]?.takeIf { it.isNotBlank() },
                 minAppVersion = env["MIN_APP_VERSION"]?.takeIf { it.isNotBlank() },
+                nutritionTrainerTargets = env["NUTRITION_TRAINER_TARGETS"]?.takeIf { it.isNotBlank() }?.equals("true", ignoreCase = true)
+                    ?: (environment != "production"),
                 publicInfo = app.pt.web.PublicInfo(
                     controllerName = env["CONTROLLER_NAME"]?.takeIf { it.isNotBlank() },
                     controllerAddress = env["CONTROLLER_ADDRESS"]?.takeIf { it.isNotBlank() },
