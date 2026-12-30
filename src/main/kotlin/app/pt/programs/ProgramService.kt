@@ -8,8 +8,10 @@ import app.pt.db.generated.Tables.EXERCISES
 import app.pt.db.generated.Tables.EXERCISE_TAGS
 import app.pt.db.generated.Tables.TAGS
 import app.pt.db.generated.Tables.PROGRAMS
+import app.pt.db.generated.Tables.PROGRAM_ASSIGNMENTS
 import app.pt.db.generated.Tables.PROGRAM_DAYS
 import app.pt.db.generated.Tables.PROGRAM_DAY_EXERCISES
+import app.pt.db.generated.Tables.RELATIONSHIPS
 import app.pt.db.generated.tables.records.ExercisesRecord
 import app.pt.users.User
 import org.jooq.DSLContext
@@ -101,9 +103,19 @@ data class ProgramDaySummary(val id: UUID, val name: String, val exerciseCount: 
 /** Hocanın program şablonları ve egzersiz kütüphanesi. */
 class ProgramService(private val dsl: DSLContext) {
 
-    private companion object {
-        const val MAX_TAG_NAME = 30
-        const val MAX_OWN_TAGS = 50
+    companion object {
+        private const val MAX_TAG_NAME = 30
+        private const val MAX_OWN_TAGS = 50
+
+        /** Hesap silinince: hiçbir öğrenciye atanmamış programlar silinir; atanmış olanlar öğrencilerin geçmişi için kalır. */
+        fun deleteUnassigned(tx: DSLContext, ownerId: UUID) {
+            tx.deleteFrom(PROGRAMS)
+                .where(PROGRAMS.TRAINER_ID.eq(ownerId))
+                .andNotExists(DSL.selectOne().from(PROGRAM_ASSIGNMENTS).where(PROGRAM_ASSIGNMENTS.PROGRAM_ID.eq(PROGRAMS.ID)))
+                // Atama geçmişi tutulmadan önceki atamalar yalnızca burada durur.
+                .andNotExists(DSL.selectOne().from(RELATIONSHIPS).where(RELATIONSHIPS.ASSIGNED_PROGRAM_ID.eq(PROGRAMS.ID)))
+                .execute()
+        }
     }
 
     fun listExercises(me: User): List<ExerciseView> {

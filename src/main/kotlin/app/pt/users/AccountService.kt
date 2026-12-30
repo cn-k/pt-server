@@ -16,6 +16,7 @@ import app.pt.gyms.GymLinks
 import app.pt.gyms.GymService
 import app.pt.nutrition.NutritionService
 import app.pt.programs.PersonalWorkoutService
+import app.pt.programs.ProgramService
 import app.pt.relationships.RelationshipService
 import app.pt.relationships.TrainerNoteService
 import org.jooq.DSLContext
@@ -24,8 +25,8 @@ import java.time.OffsetDateTime
 
 /**
  * Hesap silme. Kişi kaydı anonimleştirilir: ad soyad "(hesap silindi)" ekiyle kalır, böylece hocanın geçmiş
- * dersleri, paketleri ve gelirleri bozulmaz. E-posta, telefon, doğum tarihi, cinsiyet, ölçümler, beslenme kayıtları ve hoca notları silinir;
- * aktif çalışmalar biter. Aynı e-postayla yeniden kayıt olan kişi boş, yeni bir hesapla başlar.
+ * dersleri, paketleri ve gelirleri bozulmaz. E-posta, telefon, doğum tarihi, cinsiyet, ölçümler, beslenme kayıtları, hoca notları
+ * ve hiçbir öğrenciye atanmamış programlar silinir; aktif çalışmalar biter. Aynı e-postayla yeniden kayıt olan kişi boş, yeni bir hesapla başlar.
  */
 class AccountService(
     private val dsl: DSLContext,
@@ -44,6 +45,7 @@ class AccountService(
             tx.deleteFrom(PARQ_RESPONSES).where(PARQ_RESPONSES.USER_ID.eq(me.id)).execute()
             NutritionService.deleteFor(tx, me.id)
             PersonalWorkoutService.deleteFor(tx, me.id)
+            ProgramService.deleteUnassigned(tx, me.id)
             tx.deleteFrom(AVAILABILITY_WEEKS).where(AVAILABILITY_WEEKS.TRAINER_ID.eq(me.id)).execute()
             tx.deleteFrom(TRAINER_AVAILABILITY).where(TRAINER_AVAILABILITY.TRAINER_ID.eq(me.id)).execute()
             tx.deleteFrom(RELATIONSHIP_REQUEST_ATTEMPTS).where(RELATIONSHIP_REQUEST_ATTEMPTS.REQUESTER_ID.eq(me.id)).execute()

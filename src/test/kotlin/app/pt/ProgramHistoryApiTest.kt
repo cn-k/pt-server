@@ -1,5 +1,7 @@
 package app.pt
 
+import java.util.UUID
+import app.pt.db.generated.Tables.PROGRAMS
 import com.fasterxml.jackson.databind.JsonNode
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -63,5 +65,28 @@ class ProgramHistoryApiTest {
         t.post("/api/relationships/$relId/end", trainer)
         assertEquals(3, t.get(history, trainer).body.count { !it["endedAt"].isNull })
         assertEquals(0, t.get(history, student).body.size())
+    }
+
+    @Test
+    fun `hesap silinince hic atanmamis programlar silinir, atanmis olan kalir`() {
+        val trainer = "ph-silinen-hoca@ornek.com"
+        val student = "ph-silinen-ogrenci@ornek.com"
+        val rel = t.post("/api/invites/accept", student, mapOf("code" to t.createInvite(trainer).body["code"].asText())).body["id"].asText()
+        val squat = t.get("/api/exercises", trainer).body.first { it["name"].asText() == "Squat" }["id"].asText()
+        fun program(email: String, name: String): UUID {
+            val days = listOf(mapOf("name" to "A", "exercises" to listOf(mapOf("exerciseId" to squat, "sets" to 1, "targetReps" to 5))))
+            return UUID.fromString(t.post("/api/programs", email, mapOf("name" to name, "days" to days)).body["id"].asText())
+        }
+        fun exists(id: UUID) = t.database.dsl.fetchExists(PROGRAMS, PROGRAMS.ID.eq(id))
+
+        val assigned = program(trainer, "Atanan")
+        val draft = program(trainer, "Taslak")
+        val own = program(student, "Kendi")
+        assertEquals(200, t.put("/api/relationships/$rel/program", trainer, mapOf("programId" to assigned)).status)
+
+        assertEquals(204, t.delete("/api/me", trainer).status)
+        assertEquals(listOf(true, false, true), listOf(assigned, draft, own).map(::exists))
+        assertEquals(204, t.delete("/api/me", student).status)
+        assertEquals(false, exists(own))
     }
 }
