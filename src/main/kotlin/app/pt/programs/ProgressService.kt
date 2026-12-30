@@ -84,7 +84,9 @@ data class ExerciseSessionPoint(
 /** Grup görünümü için etiket. Hazır etiketler herkese, hocanın kendi etiket ve bağları sadece ona döner. */
 data class ProgressTag(val id: UUID, val name: String, val category: String?)
 
+/** Aynı egzersizin tekrarlı ve süreli yapılanları ayrı seridir; `key` seriye özeldir. */
 data class ExerciseSeries(
+    val key: String,
     val exerciseId: UUID,
     val name: String,
     val measureType: String,
@@ -133,11 +135,14 @@ class ProgressService(
         val since = from.atStartOfDay(SessionRules.ZONE).toOffsetDateTime()
         if (all) rows = rows.filter { !it.startsAt.isBefore(since) }
         val tags = tagsFor(me, rows.map { it.exerciseId }.distinct())
-        val exercises = rows.groupBy { it.exerciseId }
-            .map { (exerciseId, sets) ->
+        val exercises = rows.groupBy { it.exerciseId to it.measureType }
+            .map { (group, sets) ->
+                val exerciseId = group.first
+                val head = sets.first()
                 val points = sets.groupBy { it.sessionId }.values.map { point(it) }.sortedBy { it.startsAt }
                 ExerciseSeries(
-                    exerciseId, sets.first().exerciseName, sets.first().measureType, points, tags[exerciseId].orEmpty(),
+                    if (head.overridden) "$exerciseId:${head.measureType}" else exerciseId.toString(),
+                    exerciseId, head.exerciseName, head.measureType, points, tags[exerciseId].orEmpty(),
                 )
             }
             .sortedWith(compareByDescending<ExerciseSeries> { it.sessions.size }.thenBy { it.name })
@@ -200,7 +205,7 @@ class ProgressService(
     private fun setRows(relationshipId: UUID, sessionIds: List<UUID>): List<SetRow> =
         if (sessionIds.isEmpty()) emptyList() else dsl.select(
             SESSIONS.ID, SESSIONS.STARTS_AT, SESSION_WORKOUTS.NAME,
-            EXERCISES.ID, EXERCISES.NAME, EXERCISES.MEASURE_TYPE,
+            EXERCISES.ID, EXERCISES.NAME, EXERCISES.MEASURE_TYPE, SESSION_WORKOUT_EXERCISES.MEASURE_TYPE,
             LOGGED_SETS.WEIGHT_KG, LOGGED_SETS.REPS, LOGGED_SETS.SECONDS, LOGGED_SETS.SET_INDEX,
         )
             .from(SESSIONS)
@@ -218,13 +223,19 @@ class ProgressService(
             .where(SESSIONS.ID.`in`(sessionIds))
             .fetch()
             .map {
+                val override = it.get(SESSION_WORKOUT_EXERCISES.MEASURE_TYPE)
                 SetRow(
                     sessionId = it.get(SESSIONS.ID),
                     startsAt = it.get(SESSIONS.STARTS_AT),
                     workoutName = it.get(SESSION_WORKOUTS.NAME),
                     exerciseId = it.get(EXERCISES.ID),
-                    exerciseName = it.get(EXERCISES.NAME),
-                    measureType = it.get(EXERCISES.MEASURE_TYPE),
+                    exerciseName = it.get(EXERCISES.NAME) + when (override) {
+                        null -> ""
+                        MeasureType.TIME -> " (süre)"
+                        else -> " (tekrar)"
+                    },
+                    measureType = override ?: it.get(EXERCISES.MEASURE_TYPE),
+                    overridden = override != null,
                     weightKg = it.get(LOGGED_SETS.WEIGHT_KG),
                     reps = it.get(LOGGED_SETS.REPS),
                     seconds = it.get(LOGGED_SETS.SECONDS),
@@ -254,8 +265,8 @@ class ProgressService(
         val recentIds = recent.map { it.sessionId }.toSet()
 
         val exercises = rows.filter { it.sessionId in recentIds }
-            .groupBy { it.exerciseId }
-            .map { (exerciseId, sets) -> exerciseProgress(exerciseId, sets) }
+            .groupBy { it.exerciseId to it.measureType }
+            .map { (group, sets) -> exerciseProgress(group.first, sets) }
             .sortedWith(compareByDescending<ExerciseProgress> { it.workouts }.thenBy { it.name })
 
         return TrainingProgress(
@@ -294,6 +305,7 @@ class ProgressService(
         val exerciseId: UUID,
         val exerciseName: String,
         val measureType: String,
+        val overridden: Boolean,
         val weightKg: BigDecimal?,
         val reps: Int?,
         val seconds: Int?,

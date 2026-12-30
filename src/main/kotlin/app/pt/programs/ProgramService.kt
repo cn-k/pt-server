@@ -29,6 +29,7 @@ data class ExerciseView(
     val id: UUID,
     val name: String,
     val muscleGroup: String?,
+    /** Programda ve derste o satırda geçerli tür; kütüphanede egzersizin kendi türü. */
     val measureType: String,
     /** true ise hocanın kendi eklediği egzersiz. */
     val custom: Boolean,
@@ -38,6 +39,8 @@ data class ExerciseView(
     val fixedTagIds: List<UUID> = emptyList(),
     /** Set girerken ağırlık alanı var mı; tekrar ve sürelide isteğe bağlı ek ağırlık. */
     val takesWeight: Boolean = true,
+    /** Egzersizin kendi türü; satırda değiştirilmişse `measureType`'tan farklıdır. */
+    val defaultMeasureType: String = measureType,
 )
 
 data class CreateExerciseRequest(
@@ -61,6 +64,8 @@ data class ProgramExerciseInput(
     val targetWeightKg: BigDecimal? = null,
     val targetSeconds: Int? = null,
     val notes: String? = null,
+    /** Egzersizin türü yerine bu satırda kullanılacak tür; verilmezse hedeften anlaşılır (bkz. [measureOverride]). */
+    val measureType: String? = null,
 )
 
 /** `id`: düzenlenen programda mevcut günün kimliği; gönderilirse gün yerinde güncellenir (derslere bağlı antrenman geçmişi sürer). */
@@ -264,7 +269,7 @@ class ProgramService(private val dsl: DSLContext) {
                         val e = r.into(PROGRAM_DAY_EXERCISES)
                         ProgramExerciseView(
                             id = e.id,
-                            exercise = r.into(EXERCISES).toView(),
+                            exercise = r.into(EXERCISES).toView(e.measureType),
                             position = e.position,
                             sets = e.setsCount,
                             targetReps = e.targetReps,
@@ -350,10 +355,10 @@ class ProgramService(private val dsl: DSLContext) {
         val days = body.days.orEmpty()
         if (days.isEmpty() || days.size > 14) throw badRequest("invalid_days", "Programda 1 ile 14 arasında gün olmalı")
 
-        val allowed = dsl.select(EXERCISES.ID).from(EXERCISES)
+        val allowed = dsl.select(EXERCISES.ID, EXERCISES.MEASURE_TYPE).from(EXERCISES)
             .where(EXERCISES.ID.`in`(days.flatMap { d -> d.exercises.orEmpty().mapNotNull { it.exerciseId } }))
             .and(EXERCISES.OWNER_ID.isNull.or(EXERCISES.OWNER_ID.eq(me.id)))
-            .fetchSet(EXERCISES.ID)
+            .fetch().associate { it.get(EXERCISES.ID) to it.get(EXERCISES.MEASURE_TYPE) }
 
         return ValidProgram(
             name = name,
@@ -361,13 +366,14 @@ class ProgramService(private val dsl: DSLContext) {
             days = days.mapIndexed { i, d ->
                 val dayName = d.name?.trim()?.takeIf { it.isNotEmpty() && it.length <= 200 }
                     ?: throw badRequest("invalid_day_name", "${i + 1}. günün adı boş olamaz")
-                val exercises = d.exercises.orEmpty()
-                if (exercises.size > 40) throw badRequest("too_many_exercises", "Bir günde en fazla 40 egzersiz olabilir")
-                exercises.forEach { e ->
+                val inputs = d.exercises.orEmpty()
+                if (inputs.size > 40) throw badRequest("too_many_exercises", "Bir günde en fazla 40 egzersiz olabilir")
+                val exercises = inputs.map { e ->
                     val exerciseId = e.exerciseId ?: throw badRequest("invalid_exercise", "Egzersiz seçilmeli")
-                    if (exerciseId !in allowed) throw badRequest("invalid_exercise", "Egzersiz bulunamadı")
+                    val own = allowed[exerciseId] ?: throw badRequest("invalid_exercise", "Egzersiz bulunamadı")
                     validateTargets(e.sets, e.targetReps, e.targetWeightKg, e.targetSeconds)
                     if ((e.notes?.length ?: 0) > 500) throw badRequest("invalid_notes", "Egzersiz notu en fazla 500 karakter olabilir")
+                    e.copy(measureType = measureOverride(own, e.measureType, e.targetReps, e.targetSeconds))
                 }
                 ValidDay(dayName, exercises, d.id)
             },
@@ -400,6 +406,7 @@ class ProgramService(private val dsl: DSLContext) {
                     .set(PROGRAM_DAY_EXERCISES.PROGRAM_DAY_ID, dayId)
                     .set(PROGRAM_DAY_EXERCISES.EXERCISE_ID, e.exerciseId)
                     .set(PROGRAM_DAY_EXERCISES.POSITION, i + 1)
+                    .set(PROGRAM_DAY_EXERCISES.MEASURE_TYPE, e.measureType)
                     .set(PROGRAM_DAY_EXERCISES.SETS_COUNT, e.sets)
                     .set(PROGRAM_DAY_EXERCISES.TARGET_REPS, e.targetReps)
                     .set(PROGRAM_DAY_EXERCISES.TARGET_WEIGHT_KG, e.targetWeightKg)
@@ -411,10 +418,28 @@ class ProgramService(private val dsl: DSLContext) {
     }
 }
 
-fun ExercisesRecord.toView() = ExerciseView(
-    id, name, muscleGroup, measureType, custom = ownerId != null,
+/** `override`: programdaki ya da dersteki satırda seçilen tür; ağırlık alanı egzersizin kendi türüne göre kalır. */
+fun ExercisesRecord.toView(override: String? = null) = ExerciseView(
+    id, name, muscleGroup, override ?: measureType, custom = ownerId != null,
     takesWeight = measureType == MeasureType.WEIGHT_REPS || takesWeight,
+    defaultMeasureType = measureType,
 )
+
+/**
+ * Satıra yazılacak tür; egzersizin kendi türüyse null. Türü göndermeyen eski uygulama, değiştirilmiş satırı kaydederken
+ * yalnızca hedefi gönderir: süre hedefi süre, tekrar hedefi tekrar demektir.
+ */
+fun measureOverride(own: String, requested: String?, reps: Int?, seconds: Int?): String? {
+    if (requested != null && requested !in MeasureType.ALL) {
+        throw badRequest("invalid_measure_type", "Ölçü türü 'weight_reps', 'reps' veya 'time' olmalı")
+    }
+    val type = requested ?: when {
+        own != MeasureType.TIME && seconds != null && reps == null -> MeasureType.TIME
+        own == MeasureType.TIME && reps != null && seconds == null -> MeasureType.REPS
+        else -> own
+    }
+    return type.takeIf { it != own }
+}
 
 /** Hedef ve girilen değerler için ortak sınırlar. */
 fun validateTargets(sets: Int?, reps: Int?, weightKg: BigDecimal?, seconds: Int?) {

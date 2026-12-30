@@ -683,6 +683,65 @@ class WorkoutApiTest {
     }
 
     @Test
+    fun `tekrarli egzersiz sureyle, sureli egzersiz tekrarla yapilabilir`() {
+        val p = pair()
+        val squat = exerciseId(p.trainer, "Squat")
+        val plank = exerciseId(p.trainer, "Plank")
+        fun save(vararg exercises: Map<String, Any>, id: String? = null): Response {
+            val body = mapOf("name" to "Süreli", "days" to listOf(mapOf("name" to "A", "exercises" to exercises.toList())))
+            return if (id == null) t.post("/api/programs", p.trainer, body) else t.put("/api/programs/$id", p.trainer, body)
+        }
+        val timed = mapOf("exerciseId" to squat, "sets" to 2, "targetSeconds" to 45, "measureType" to "time")
+        val program = save(timed, mapOf("exerciseId" to plank, "sets" to 1, "targetReps" to 12, "measureType" to "reps"), mapOf("exerciseId" to squat, "sets" to 1)).body
+        fun types(n: JsonNode) = n.map { it["exercise"]["measureType"].asText() }
+        val rows = program["days"][0]["exercises"]
+        assertEquals(listOf("time", "reps", "weight_reps"), types(rows))
+        assertEquals("weight_reps", rows[0]["exercise"]["defaultMeasureType"].asText())
+        assertTrue(rows[0]["exercise"]["takesWeight"].asBoolean())
+        assertEquals(400, save(timed + ("measureType" to "km")).status)
+        // Türü göndermeyen eski uygulama kaydedince seçim kaybolmaz.
+        assertEquals(listOf("time", "weight_reps"), types(save(timed - "measureType", mapOf("exerciseId" to squat, "sets" to 1, "targetReps" to 5), id = program["id"].asText()).body["days"][0]["exercises"]))
+
+        // Derse kopyalanır; süreli set girilir, tekrar tek başına yetmez.
+        val first = scheduledSession(p)
+        val dayId = program["days"][0]["id"].asText()
+        var w = t.put("/api/sessions/$first/workout", p.trainer, mapOf("programDayId" to dayId)).body["workout"]
+        assertEquals(listOf("time", "weight_reps"), types(w["exercises"]))
+        begin(p, first)
+        val (a, b) = w["exercises"].map { it["id"].asText() }
+        fun log(session: String, exercise: String, body: Map<String, Any>) = t.put("/api/sessions/$session/workout/exercises/$exercise/sets/1", p.trainer, body)
+        assertEquals("seconds_required", log(first, a, mapOf("reps" to 10)).body["error"]["code"].asText())
+        assertEquals(200, log(first, a, mapOf("seconds" to 50, "weightKg" to 20)).status)
+        assertEquals(200, log(first, b, mapOf("reps" to 8, "weightKg" to 60)).status)
+
+        // Seti girilmişse tür değişmez, hedef değişir; türü gönderilmezse aynı kalır.
+        fun update(session: String, exercise: String, body: Map<String, Any>) = t.put("/api/sessions/$session/workout/exercises/$exercise", p.trainer, body)
+        assertEquals(409, update(first, a, mapOf("sets" to 2, "targetReps" to 10, "measureType" to "weight_reps")).status)
+        val kept = update(first, a, mapOf("sets" to 3, "targetSeconds" to 60))
+        assertEquals(200, kept.status, kept.body.toString())
+        assertEquals("time", types(kept.body["workout"]["exercises"])[0])
+        assertEquals(200, t.post("/api/sessions/$first/attendance", p.trainer, mapOf("attended" to true)).status)
+
+        // Gelişimde ayrı seriler; süreli olan yüke sayılmaz.
+        val series = t.get("/api/relationships/${p.relId}/progress/history?weeks=all", p.student).body["exercises"]
+        assertEquals(mapOf("Squat (süre)" to "time", "Squat" to "weight_reps"), series.associate { it["name"].asText() to it["measureType"].asText() })
+        assertEquals(2, series.map { it["key"].asText() }.toSet().size)
+        assertTrue(series.any { it["key"].asText() == squat })
+        val timedPoint = series.single { it["measureType"].asText() == "time" }["sessions"][0]
+        assertEquals(50, timedPoint["maxSeconds"].asInt())
+        assertEquals(0, timedPoint["volumeKg"].asInt())
+
+        // "Geçen sefer" aynı türdekini gösterir; seti yokken tür değiştirilebilir.
+        val second = scheduledSession(p, 1)
+        w = t.put("/api/sessions/$second/workout", p.trainer, mapOf("programDayId" to dayId)).body["workout"]
+        assertEquals(50, w["exercises"][0]["previous"]["sets"][0]["seconds"].asInt())
+        assertEquals(8, w["exercises"][1]["previous"]["sets"][0]["reps"].asInt())
+        val switched = update(second, w["exercises"][0]["id"].asText(), mapOf("sets" to 3, "targetReps" to 10, "measureType" to "weight_reps")).body["workout"]["exercises"][0]
+        assertEquals("weight_reps", switched["exercise"]["measureType"].asText())
+        assertEquals(8, switched["previous"]["sets"][0]["reps"].asInt())
+    }
+
+    @Test
     fun `baglanti bitince hoca antrenman verisini goremez, ogrenci gorur`() {
         val p = pair()
         val dayId = pullDayProgram(p.trainer)["days"][0]["id"].asText()

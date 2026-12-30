@@ -48,6 +48,8 @@ data class WorkoutExerciseUpdate(
     val targetWeightKg: BigDecimal? = null,
     val targetSeconds: Int? = null,
     val notes: String? = null,
+    /** Verilmezse satırın türü değişmez; seti girilmiş egzersizde değiştirilemez. */
+    val measureType: String? = null,
 )
 
 /** "up" veya "down". */
@@ -343,6 +345,7 @@ class WorkoutService(
             SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID,
             SESSION_WORKOUT_EXERCISES.EXERCISE_ID,
             SESSION_WORKOUT_EXERCISES.POSITION,
+            SESSION_WORKOUT_EXERCISES.MEASURE_TYPE,
             SESSION_WORKOUT_EXERCISES.SETS_COUNT,
             SESSION_WORKOUT_EXERCISES.TARGET_REPS,
             SESSION_WORKOUT_EXERCISES.TARGET_WEIGHT_KG,
@@ -354,6 +357,7 @@ class WorkoutService(
                 DSL.`val`(workoutId),
                 PROGRAM_DAY_EXERCISES.EXERCISE_ID,
                 PROGRAM_DAY_EXERCISES.POSITION,
+                PROGRAM_DAY_EXERCISES.MEASURE_TYPE,
                 PROGRAM_DAY_EXERCISES.SETS_COUNT,
                 PROGRAM_DAY_EXERCISES.TARGET_REPS,
                 PROGRAM_DAY_EXERCISES.TARGET_WEIGHT_KG,
@@ -367,12 +371,11 @@ class WorkoutService(
     fun addExercise(me: User, sessionId: UUID, body: ProgramExerciseInput, studentId: UUID? = null, allStudents: Boolean = false): WorkoutEnvelope {
         val (access, workoutId) = requireExerciseEditor(me, sessionId, studentId)
         val exerciseId = body.exerciseId ?: throw badRequest("invalid_exercise", "Egzersiz seçilmeli")
-        val allowed = dsl.fetchExists(
-            dsl.selectFrom(EXERCISES).where(EXERCISES.ID.eq(exerciseId))
-                .and(EXERCISES.OWNER_ID.isNull.or(EXERCISES.OWNER_ID.eq(me.id))),
-        )
-        if (!allowed) throw badRequest("invalid_exercise", "Egzersiz bulunamadı")
+        val own = dsl.select(EXERCISES.MEASURE_TYPE).from(EXERCISES).where(EXERCISES.ID.eq(exerciseId))
+            .and(EXERCISES.OWNER_ID.isNull.or(EXERCISES.OWNER_ID.eq(me.id)))
+            .fetchOne(EXERCISES.MEASURE_TYPE) ?: throw badRequest("invalid_exercise", "Egzersiz bulunamadı")
         validateTargets(body.sets, body.targetReps, body.targetWeightKg, body.targetSeconds)
+        val override = measureOverride(own, body.measureType, body.targetReps, body.targetSeconds)
         val notes = validNotes(body.notes)
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
@@ -389,6 +392,7 @@ class WorkoutService(
                     .set(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID, target)
                     .set(SESSION_WORKOUT_EXERCISES.EXERCISE_ID, exerciseId)
                     .set(SESSION_WORKOUT_EXERCISES.POSITION, size + 1)
+                    .set(SESSION_WORKOUT_EXERCISES.MEASURE_TYPE, override)
                     .set(SESSION_WORKOUT_EXERCISES.SETS_COUNT, body.sets)
                     .set(SESSION_WORKOUT_EXERCISES.TARGET_REPS, body.targetReps)
                     .set(SESSION_WORKOUT_EXERCISES.TARGET_WEIGHT_KG, body.targetWeightKg)
@@ -406,10 +410,23 @@ class WorkoutService(
         requireExerciseIn(workoutId, workoutExerciseId)
         validateTargets(body.sets, body.targetReps, body.targetWeightKg, body.targetSeconds)
         val notes = validNotes(body.notes)
+        val current = workoutExerciseMeasureType(access, workoutExerciseId)
+        val type = body.measureType ?: current
+        val own = dsl.select(EXERCISES.MEASURE_TYPE).from(SESSION_WORKOUT_EXERCISES)
+            .join(EXERCISES).on(EXERCISES.ID.eq(SESSION_WORKOUT_EXERCISES.EXERCISE_ID))
+            .where(SESSION_WORKOUT_EXERCISES.ID.eq(workoutExerciseId))
+            .fetchSingle(EXERCISES.MEASURE_TYPE)!!
+        val override = measureOverride(own, type, body.targetReps, body.targetSeconds)
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
+            if (type != current && hasSets(tx, workoutExerciseId)) {
+                throw conflict("has_logged_sets", "Bu egzersize set girilmiş. Tekrar ya da süreye çevirmek için önce setleri silin.")
+            }
+            // Başka öğrencide seti girilmiş ve türü farklıysa onunki olduğu gibi kalır.
             val targets = targetsOf(tx, access, workoutId, workoutExerciseId, allStudents).map { it.second }
+                .filter { it == workoutExerciseId || !hasSets(tx, it) || measureTypeOf(tx, it) == type }
             tx.update(SESSION_WORKOUT_EXERCISES)
+                .set(SESSION_WORKOUT_EXERCISES.MEASURE_TYPE, override)
                 .set(SESSION_WORKOUT_EXERCISES.SETS_COUNT, body.sets)
                 .set(SESSION_WORKOUT_EXERCISES.TARGET_REPS, body.targetReps)
                 .set(SESSION_WORKOUT_EXERCISES.TARGET_WEIGHT_KG, body.targetWeightKg)
@@ -425,16 +442,14 @@ class WorkoutService(
     fun removeExercise(me: User, sessionId: UUID, workoutExerciseId: UUID, studentId: UUID? = null, allStudents: Boolean = false): WorkoutEnvelope {
         val (access, workoutId) = requireExerciseEditor(me, sessionId, studentId)
         requireExerciseIn(workoutId, workoutExerciseId)
-        fun logged(tx: DSLContext, id: UUID) =
-            tx.fetchExists(tx.selectFrom(LOGGED_SETS).where(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(id)))
-        if (logged(dsl, workoutExerciseId)) {
+        if (hasSets(dsl, workoutExerciseId)) {
             throw conflict("has_logged_sets", "Bu egzersize set girilmiş. Çıkarmak için önce setleri silin.")
         }
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             // Başka öğrencide seti girilmişse onunki kalır.
             for ((target, id) in targetsOf(tx, access, workoutId, workoutExerciseId, allStudents)) {
-                if (logged(tx, id)) continue
+                if (hasSets(tx, id)) continue
                 tx.deleteFrom(SESSION_WORKOUT_EXERCISES).where(SESSION_WORKOUT_EXERCISES.ID.eq(id)).execute()
                 renumber(tx, target, orderedIds(tx, target))
             }
@@ -719,15 +734,24 @@ class WorkoutService(
         }
     }
 
+    private fun hasSets(tx: DSLContext, workoutExerciseId: UUID): Boolean =
+        tx.fetchExists(tx.selectFrom(LOGGED_SETS).where(LOGGED_SETS.WORKOUT_EXERCISE_ID.eq(workoutExerciseId)))
+
+    private fun measureTypeOf(tx: DSLContext, workoutExerciseId: UUID): String =
+        tx.select(EFFECTIVE_MEASURE).from(SESSION_WORKOUT_EXERCISES)
+            .join(EXERCISES).on(EXERCISES.ID.eq(SESSION_WORKOUT_EXERCISES.EXERCISE_ID))
+            .where(SESSION_WORKOUT_EXERCISES.ID.eq(workoutExerciseId))
+            .fetchSingle(EFFECTIVE_MEASURE)!!
+
     private fun workoutExerciseMeasureType(access: Access, workoutExerciseId: UUID): String =
-        dsl.select(EXERCISES.MEASURE_TYPE)
+        dsl.select(EFFECTIVE_MEASURE)
             .from(SESSION_WORKOUT_EXERCISES)
             .join(SESSION_WORKOUTS).on(SESSION_WORKOUTS.ID.eq(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID))
             .join(EXERCISES).on(EXERCISES.ID.eq(SESSION_WORKOUT_EXERCISES.EXERCISE_ID))
             .where(SESSION_WORKOUT_EXERCISES.ID.eq(workoutExerciseId))
             .and(SESSION_WORKOUTS.SESSION_ID.eq(access.session.id))
             .and(SESSION_WORKOUTS.STUDENT_ID.eq(access.studentId))
-            .fetchOne(EXERCISES.MEASURE_TYPE) ?: throw notFound("Egzersiz bu derste bulunamadı")
+            .fetchOne(EFFECTIVE_MEASURE) ?: throw notFound("Egzersiz bu derste bulunamadı")
 
     private fun hasLogs(tx: DSLContext, sessionId: UUID, studentId: UUID): Boolean =
         tx.fetchExists(
@@ -780,9 +804,10 @@ class WorkoutService(
             autoAssigned = workout.autoAssigned,
             exercises = rows.map { r ->
                 val e = r.into(SESSION_WORKOUT_EXERCISES)
+                val exercise = r.into(EXERCISES).toView(e.measureType)
                 WorkoutExerciseView(
                     id = e.id,
-                    exercise = r.into(EXERCISES).toView(),
+                    exercise = exercise,
                     position = e.position,
                     sets = e.setsCount,
                     targetReps = e.targetReps,
@@ -790,19 +815,20 @@ class WorkoutService(
                     targetSeconds = e.targetSeconds,
                     notes = e.notes,
                     loggedSets = logged[e.id].orEmpty().map { it.toView(access) },
-                    previous = previous[e.exerciseId],
+                    previous = previous[e.exerciseId to exercise.measureType],
                 )
             },
         )
     }
 
-    /** Her egzersiz için öğrencinin bu dersten önceki en son dersindeki setler. */
-    private fun previousPerformance(access: Access, exerciseIds: Set<UUID>): Map<UUID, PreviousPerformance> {
+    /** Her egzersiz ve ölçü türü için öğrencinin bu dersten önceki en son dersindeki setler (süreli squat, tekrarlıyla karışmaz). */
+    private fun previousPerformance(access: Access, exerciseIds: Set<UUID>): Map<kotlin.Pair<UUID, String>, PreviousPerformance> {
         val studentId = access.studentId
         if (exerciseIds.isEmpty()) return emptyMap()
-        val rows = dsl.select(SESSION_WORKOUT_EXERCISES.EXERCISE_ID, SESSIONS.ID, SESSIONS.STARTS_AT, LOGGED_SETS.asterisk())
+        val rows = dsl.select(SESSION_WORKOUT_EXERCISES.EXERCISE_ID, EFFECTIVE_MEASURE, SESSIONS.ID, SESSIONS.STARTS_AT, LOGGED_SETS.asterisk())
             .from(LOGGED_SETS)
             .join(SESSION_WORKOUT_EXERCISES).on(SESSION_WORKOUT_EXERCISES.ID.eq(LOGGED_SETS.WORKOUT_EXERCISE_ID))
+            .join(EXERCISES).on(EXERCISES.ID.eq(SESSION_WORKOUT_EXERCISES.EXERCISE_ID))
             .join(SESSION_WORKOUTS).on(SESSION_WORKOUTS.ID.eq(SESSION_WORKOUT_EXERCISES.SESSION_WORKOUT_ID))
             .join(SESSIONS).on(SESSIONS.ID.eq(SESSION_WORKOUTS.SESSION_ID))
             .join(SESSION_PARTICIPANTS).on(SESSION_PARTICIPANTS.SESSION_ID.eq(SESSIONS.ID))
@@ -814,7 +840,7 @@ class WorkoutService(
             .orderBy(SESSIONS.STARTS_AT.desc(), LOGGED_SETS.SET_INDEX)
             .limit(1000)
             .fetch()
-        return rows.groupBy { it.get(SESSION_WORKOUT_EXERCISES.EXERCISE_ID) }.mapValues { (_, list) ->
+        return rows.groupBy { it.get(SESSION_WORKOUT_EXERCISES.EXERCISE_ID) to it.get(EFFECTIVE_MEASURE) }.mapValues { (_, list) ->
             val latestSession = list.first().get(SESSIONS.ID)
             val sameSession = list.filter { it.get(SESSIONS.ID) == latestSession }
             PreviousPerformance(
@@ -830,6 +856,8 @@ class WorkoutService(
     )
 
     companion object {
+        /** Satırda geçerli tür: satırdaki seçim, yoksa egzersizin kendi türü. */
+        internal val EFFECTIVE_MEASURE = DSL.coalesce(SESSION_WORKOUT_EXERCISES.MEASURE_TYPE, EXERCISES.MEASURE_TYPE).`as`("effective_measure")
         private val ATTACHABLE = setOf(SessionStatus.REQUESTED, SessionStatus.SCHEDULED, SessionStatus.COMPLETED)
         private val LOGGABLE = setOf(SessionStatus.SCHEDULED, SessionStatus.COMPLETED)
         /** Set girişi, ders başlamadan bu kadar dakika önce açılır. */
