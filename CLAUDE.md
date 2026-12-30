@@ -5,7 +5,7 @@ Kurulum, çalıştırma ve API tablosu için README.md'ye bakın; bu dosya karar
 
 Kullanıcı Türkçe yazıyor: cevaplar, API hata mesajları ve commit mesajları Türkçe.
 
-Yapılacaklar listesi mobil depoda: `../../react-native/pt-mobile/TODO.md` (mobil ve backend için ortak). Kullanıcı "to-do" ya da "yapılacaklar" derse o dosyayı okuyun, yeni maddeyi oraya ekleyin.
+Genel yapılacaklar listesi mobil depoda: `../../react-native/pt-mobile/TODO.md` (mobil ve backend için ortak). Kullanıcı "to-do" ya da "yapılacaklar" derse o dosyayı okuyun, yeni maddeyi oraya ekleyin. İki liste ayrıdır, karıştırmayın: test senaryoları ve test sırasında bulunan sorunlar `../../react-native/pt-mobile/.maestro/TODO.md`'de, ürün işleri ve sorulacaklar genel listede. Kullanıcı hangisi olduğunu söylemezse genel listedir; maddeyi iki yere birden yazmayın.
 
 ## Ürün kararları (değiştirmeden önce kullanıcıya sorun)
 
