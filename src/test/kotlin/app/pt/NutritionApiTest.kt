@@ -218,6 +218,37 @@ class NutritionApiTest {
     }
 
     @Test
+    fun `hedef elle degistirilir, karbonhidrat kalan kaloridir`() {
+        val s = student()
+        val (trainer, rel) = connect(s)
+        fun macros(n: com.fasterxml.jackson.databind.JsonNode) = listOf("kcal", "proteinG", "fatG", "carbG").map { n[it].asInt() }
+        val manual = mapOf("kcal" to 2500, "proteinG" to 150, "fatG" to 80)
+        assertEquals("nutrition_not_started", code(t.put("/api/nutrition/target", s, manual)))
+        // 2350 kcal: protein 128 g, yağ %30 = 78 g, kalan 1136 kcal = 284 g karbonhidrat.
+        val start = t.put("/api/nutrition", s, setup).body
+        assertEquals(listOf(2350, 128, 78, 284), macros(start["target"]))
+        assertEquals(macros(start["target"]), macros(start["suggestion"]))
+        val id = start["target"]["id"].asText()
+        t.post("/api/relationships/$rel/nutrition/target/approve", trainer, mapOf("targetId" to id))
+
+        // Aynı değerler yeniden onaya gitmez, değişen gider; öneri değişmez.
+        assertEquals("approved", t.put("/api/nutrition/target", s, mapOf("kcal" to 2350, "proteinG" to 128, "fatG" to 78)).body["target"]["approval"].asText())
+        val changed = t.put("/api/nutrition/target", s, manual).body
+        assertEquals(listOf(2500, 150, 80, 295), macros(changed["target"]))
+        assertEquals("pending", changed["target"]["approval"].asText())
+        assertEquals(2350, changed["suggestion"]["kcal"].asInt())
+
+        assertEquals("kcal_too_low", code(t.put("/api/nutrition/target", s, manual + ("kcal" to 1400))))
+        assertEquals("invalid_fat", code(t.put("/api/nutrition/target", s, manual + ("fatG" to 5))))
+        assertEquals("invalid_macros", code(t.put("/api/nutrition/target", s, mapOf("kcal" to 1500, "proteinG" to 250, "fatG" to 80))))
+        assertEquals(listOf(2000, 120, 60, 245), macros(t.put("/api/relationships/$rel/nutrition/target", trainer, mapOf("kcal" to 2000, "proteinG" to 120, "fatG" to 60)).body["target"]))
+
+        t.put("/api/nutrition", s, setup + ("healthRisk" to true))
+        assertEquals("target_blocked", code(t.put("/api/nutrition/target", s, manual)))
+        assertTrue(t.get("/api/nutrition", s).body["suggestion"].isNull)
+    }
+
+    @Test
     fun `boyun tek yeri profildir`() {
         val s = student()
         val (trainer, rel) = connect(s)

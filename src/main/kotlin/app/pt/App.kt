@@ -51,7 +51,7 @@ import app.pt.nutrition.NutritionService
 import app.pt.nutrition.NutritionSetupRequest
 import app.pt.nutrition.NutritionSharingRequest
 import app.pt.nutrition.NutritionWeightRequest
-import app.pt.nutrition.TrainerTargetRequest
+import app.pt.nutrition.TargetRequest
 import app.pt.programs.AttachWorkoutRequest
 import app.pt.programs.CreateExerciseRequest
 import app.pt.programs.CreateTagRequest
@@ -569,6 +569,7 @@ class ApiServer(
         app.delete("/api/nutrition") { ctx -> ctx.json(nutrition.stop(ctx.user())) }
         app.put("/api/nutrition/sharing") { ctx -> ctx.json(nutrition.updateSharing(ctx.user(), ctx.body<NutritionSharingRequest>())) }
         app.post("/api/nutrition/weight") { ctx -> ctx.json(nutrition.addWeight(ctx.user(), ctx.body<NutritionWeightRequest>())) }
+        app.put("/api/nutrition/target") { ctx -> ctx.json(nutrition.setTarget(ctx.user(), ctx.body<TargetRequest>())) }
         app.post("/api/nutrition/target/keep") { ctx -> ctx.json(nutrition.keepTarget(ctx.user())) }
         app.get("/api/nutrition/recent") { ctx -> ctx.json(nutrition.recent(ctx.user())) }
         app.get("/api/nutrition/days/{date}") { ctx -> ctx.json(nutrition.day(ctx.user(), parseDate(ctx.pathParam("date")))) }
@@ -591,7 +592,7 @@ class ApiServer(
             ctx.json(nutrition.dayForTrainer(ctx.user(), ctx.uuidParam("id"), parseDate(ctx.pathParam("date"))))
         }
         app.put("/api/relationships/{id}/nutrition/target") { ctx ->
-            ctx.json(nutrition.setByTrainer(ctx.user(), ctx.uuidParam("id"), ctx.body<TrainerTargetRequest>()))
+            ctx.json(nutrition.setByTrainer(ctx.user(), ctx.uuidParam("id"), ctx.body<TargetRequest>()))
         }
         app.post("/api/relationships/{id}/nutrition/target/approve") { ctx ->
             ctx.json(nutrition.approve(ctx.user(), ctx.uuidParam("id"), ctx.body<ApproveTargetRequest>()))

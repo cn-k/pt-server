@@ -31,7 +31,7 @@ import java.time.OffsetDateTime
 import java.time.Period
 import java.util.UUID
 
-/** Sihirbazın yanıtları. `kcal` ve `proteinG` verilmezse öneri kaydedilir. */
+/** Sihirbazın yanıtları. `kcal`, `proteinG` ve `fatG` verilmezse öneri kaydedilir. */
 data class NutritionSetupRequest(
     val goal: String? = null,
     val activity: String? = null,
@@ -43,6 +43,7 @@ data class NutritionSetupRequest(
     val confirmWeight: Boolean = false,
     val kcal: Int? = null,
     val proteinG: Int? = null,
+    val fatG: Int? = null,
     /** Beslenmeyi takip edecek hoca; tek hocası olan için gerekmez. */
     val relationshipId: UUID? = null,
     val shareLog: Boolean = false,
@@ -51,7 +52,8 @@ data class NutritionSetupRequest(
 data class NutritionSharingRequest(val relationshipId: UUID? = null, val shareLog: Boolean? = null)
 data class NutritionWeightRequest(val weightKg: BigDecimal? = null, val confirm: Boolean = false)
 data class CopyDayRequest(val from: LocalDate? = null, val meal: String? = null)
-data class TrainerTargetRequest(val kcal: Int? = null, val proteinG: Int? = null)
+/** Elle girilen hedef (öğrenci ya da hoca). Yağ verilmezse kalorinin %30'u; karbonhidrat hep kalan kaloridir. */
+data class TargetRequest(val kcal: Int? = null, val proteinG: Int? = null, val fatG: Int? = null)
 data class ApproveTargetRequest(val targetId: UUID? = null)
 
 /** Miktar gram ya da porsiyon (`portionId` × `count`) olarak verilir. Güncellemede yalnızca miktar ve öğün değişir. */
@@ -70,6 +72,8 @@ data class TargetView(
     val id: UUID,
     val kcal: Int,
     val proteinG: Int,
+    val fatG: Int,
+    val carbG: Int,
     /** "student" ya da "trainer" */
     val setBy: String,
     /** "none", "pending", "approved" */
@@ -93,6 +97,8 @@ data class NutritionOverview(
     /** "minor", "health" ya da null: hedef verilmeme nedeni. */
     val targetBlocked: String?,
     val target: TargetView?,
+    /** Güncel kiloyla sihirbazın önerisi; takip ya da hedef yoksa null. */
+    val suggestion: Suggestion?,
     val trainers: List<NutritionTrainerView>,
     val relationshipId: UUID?,
     val shareLog: Boolean,
@@ -160,6 +166,7 @@ class NutritionService(
                 else -> null
             },
             target = if (active) targetView(user, profile) else null,
+            suggestion = if (active) currentSuggestion(user, profile) else null,
             trainers = trainersOf(me.id),
             relationshipId = profile?.takeIf { active }?.let { followingRelationship(dsl, it)?.id },
             shareLog = active && profile.shareLog,
@@ -178,16 +185,9 @@ class NutritionService(
         val user = requireConsent(me)
         val input = validInput(user, body)
         val blocked = isMinor(user) || input.healthRisk
-        val kcal: Int?
-        val protein: Int?
-        if (blocked) {
-            kcal = null
-            protein = null
-        } else {
+        val amounts = if (blocked) null else {
             val suggestion = suggest(user, input)
-            kcal = body.kcal ?: suggestion.kcal
-            protein = body.proteinG ?: suggestion.proteinG
-            validateTarget(user, kcal, protein)
+            validTarget(user, TargetRequest(body.kcal ?: suggestion.kcal, body.proteinG ?: suggestion.proteinG, body.fatG))
         }
         val rel = chooseTrainer(me.id, body.relationshipId)
         dsl.transaction { cfg ->
@@ -210,19 +210,36 @@ class NutritionService(
             profile.shareLog = rel != null && body.shareLog
             profile.updatedAt = now()
             profile.store()
-            val open = openTarget(tx, me.id)
-            if (kcal == null || protein == null) {
-                endTargets(tx, me.id)
-            } else if (sameTrainer && open != null && open.kcal == kcal && open.proteinG == protein) {
-                // Aynı hedef yeniden onaya gitmez.
-                open.weightKg = input.weightKg
-                open.store()
-            } else {
-                putTarget(tx, me, kcal, protein, input.weightKg, me.id, pendingFor(rel))
-                askApproval(tx, me, rel)
-            }
+            if (amounts == null) endTargets(tx, me.id) else setOwnTarget(tx, me, amounts, input.weightKg, rel, sameTrainer)
         }
         return overview(me)
+    }
+
+    /** Sihirbazı yeniden açmadan hedefi elle değiştirir; sınırlar ve hoca onayı aynıdır. */
+    fun setTarget(me: User, body: TargetRequest): NutritionOverview {
+        requireConsent(me)
+        dsl.transaction { cfg ->
+            val tx = cfg.dsl()
+            lockUser(tx, me.id)
+            val profile = requireActive(tx, me.id)
+            val user = userOf(tx, me.id)
+            if (isMinor(user) || profile.healthRisk) throw noTarget()
+            val weight = latestWeight(tx, me.id)?.weightKg ?: throw missingWeight()
+            setOwnTarget(tx, me, validTarget(user, body), weight, followingRelationship(tx, profile), sameTrainer = true)
+        }
+        return overview(me)
+    }
+
+    private fun setOwnTarget(tx: DSLContext, me: User, amounts: Amounts, weight: BigDecimal, rel: RelationshipsRecord?, sameTrainer: Boolean) {
+        val open = openTarget(tx, me.id)
+        if (sameTrainer && open != null && Amounts(open.kcal, open.proteinG, open.fatG) == amounts) {
+            // Aynı hedef yeniden onaya gitmez.
+            open.weightKg = weight
+            open.store()
+        } else {
+            putTarget(tx, me, amounts, weight, me.id, pendingFor(rel))
+            askApproval(tx, me, rel)
+        }
     }
 
     /** Takibi bırakır: hedef kapanır, hoca artık görmez; geçmiş kayıtlar kalır. */
@@ -393,7 +410,7 @@ class NutritionService(
         return dayOf(rel.studentId, date)
     }
 
-    fun setByTrainer(me: User, relationshipId: UUID, body: TrainerTargetRequest): TrainerNutritionView {
+    fun setByTrainer(me: User, relationshipId: UUID, body: TargetRequest): TrainerNutritionView {
         val rel = requireTrainer(me, relationshipId)
         requireTrainerTargets()
         val student = userOf(dsl, rel.studentId)
@@ -402,11 +419,9 @@ class NutritionService(
             lockUser(tx, rel.studentId)
             val profile = followedProfile(tx, rel) ?: throw notFollowing()
             if (isMinor(student) || profile.healthRisk) throw noTarget()
-            val kcal = body.kcal ?: throw badRequest("invalid_kcal", "Günlük kaloriyi gir")
-            val protein = body.proteinG ?: throw badRequest("invalid_protein", "Günlük proteini gir")
-            validateTarget(student, kcal, protein)
+            val amounts = validTarget(student, body)
             val weight = latestWeight(tx, rel.studentId)?.weightKg ?: throw missingWeight()
-            putTarget(tx, me, kcal, protein, weight, rel.studentId, "none")
+            putTarget(tx, me, amounts, weight, rel.studentId, "none")
             notify(tx, rel.studentId, "Hocan beslenme hedefini belirledi", me.displayName, rel.id)
         }
         return forTrainer(me, relationshipId, DEFAULT_DAYS)
@@ -466,6 +481,15 @@ class NutritionService(
         return Input(goal, activity, risk, height, weight)
     }
 
+    /** Boy ya da kilo silinmişse veya kilo verme önerilmiyorsa null. */
+    private fun currentSuggestion(user: UsersRecord, profile: NutritionProfilesRecord): Suggestion? {
+        if (isMinor(user) || profile.healthRisk || user.gender == null || user.birthDate == null) return null
+        val height = user.heightCm?.takeIf { it >= BigDecimal("100") } ?: return null
+        val weight = latestWeight(dsl, user.id)?.weightKg ?: return null
+        if (profile.goal == "lose" && NutritionMath.underweight(height, weight)) return null
+        return suggest(user, Input(profile.goal, profile.activity, false, height, weight))
+    }
+
     private fun suggest(user: UsersRecord, input: Input): Suggestion {
         if (input.goal == "lose" && NutritionMath.underweight(input.heightCm, input.weightKg)) {
             throw conflict("underweight", "Boyuna göre kilon düşük olduğu için kilo verme hedefi önermiyoruz. Bir doktora ya da diyetisyene danış.")
@@ -474,13 +498,23 @@ class NutritionService(
         return NutritionMath.suggest(user.gender, age, input.heightCm, input.weightKg, input.goal, input.activity)
     }
 
-    private fun validateTarget(user: UsersRecord, kcal: Int, protein: Int) {
+    private data class Amounts(val kcal: Int, val protein: Int, val fat: Int)
+
+    private fun validTarget(user: UsersRecord, body: TargetRequest): Amounts {
+        val kcal = body.kcal ?: throw badRequest("invalid_kcal", "Günlük kaloriyi gir")
+        val protein = body.proteinG ?: throw badRequest("invalid_protein", "Günlük proteini gir")
         val min = NutritionMath.minKcal(user.gender ?: "other")
         if (kcal < min) throw badRequest("kcal_too_low", "Günlük hedef $min kalorinin altında olamaz")
         if (kcal > NutritionMath.MAX_KCAL) throw badRequest("invalid_kcal", "Günlük hedef en fazla ${NutritionMath.MAX_KCAL} kalori olabilir")
         if (protein !in 20..NutritionMath.MAX_PROTEIN) {
             throw badRequest("invalid_protein", "Protein 20 ile ${NutritionMath.MAX_PROTEIN} gram arasında olmalı")
         }
+        if (body.fatG != null && body.fatG !in NutritionMath.MIN_FAT..NutritionMath.MAX_FAT) {
+            throw badRequest("invalid_fat", "Yağ ${NutritionMath.MIN_FAT} ile ${NutritionMath.MAX_FAT} gram arasında olmalı")
+        }
+        val fat = body.fatG ?: NutritionMath.defaultFat(kcal, protein)
+        if (4 * protein + 9 * fat > kcal) throw badRequest("invalid_macros", "Protein ve yağ bu kaloriye sığmıyor")
+        return Amounts(kcal, protein, fat)
     }
 
     private fun validWeight(weight: BigDecimal?): BigDecimal {
@@ -620,13 +654,14 @@ class NutritionService(
             .where(NUTRITION_TARGETS.USER_ID.eq(userId)).and(NUTRITION_TARGETS.ENDED_AT.isNull)
             .execute()
 
-    private fun putTarget(tx: DSLContext, by: User, kcal: Int, protein: Int, weight: BigDecimal, userId: UUID, approval: String) {
+    private fun putTarget(tx: DSLContext, by: User, amounts: Amounts, weight: BigDecimal, userId: UUID, approval: String) {
         endTargets(tx, userId)
         val record = tx.newRecord(NUTRITION_TARGETS).apply {
             id = UUID.randomUUID()
             this.userId = userId
-            this.kcal = kcal
-            proteinG = protein
+            kcal = amounts.kcal
+            proteinG = amounts.protein
+            fatG = amounts.fat
             weightKg = weight
             setBy = by.id
             this.approval = approval
@@ -667,6 +702,8 @@ class NutritionService(
             id = target.id,
             kcal = target.kcal,
             proteinG = target.proteinG,
+            fatG = target.fatG,
+            carbG = NutritionMath.carbs(target.kcal, target.proteinG, target.fatG),
             setBy = if (target.setBy == user.id) "student" else "trainer",
             approval = if (target.approval == "pending" && !waiting) "none" else target.approval,
             createdAt = target.createdAt,
