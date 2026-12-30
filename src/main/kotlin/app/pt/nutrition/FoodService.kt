@@ -9,6 +9,7 @@ import app.pt.db.generated.tables.records.FoodsRecord
 import app.pt.users.User
 import org.jooq.DSLContext
 import java.math.BigDecimal
+import java.text.Collator
 import java.time.Clock
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -48,7 +49,9 @@ class FoodService(private val dsl: DSLContext, private val clock: Clock) {
     fun list(me: User): List<FoodView> {
         val rows = dsl.selectFrom(FOODS).where(FOODS.OWNER_ID.isNull.or(FOODS.OWNER_ID.eq(me.id))).fetch()
         val corrected = rows.mapNotNull { it.baseFoodId }.toSet()
-        return views(rows.filter { it.id !in corrected }.sortedBy { it.name.lowercase(TR) })
+        // Harf koduna göre sıralanırsa Ç, Ş, Ü ile başlayanlar Z'den sonra kalır.
+        val alphabetical = Collator.getInstance(TR)
+        return views(rows.filter { it.id !in corrected }.sortedWith { a, b -> alphabetical.compare(a.name, b.name) })
     }
 
     fun create(me: User, body: FoodInput): FoodView {

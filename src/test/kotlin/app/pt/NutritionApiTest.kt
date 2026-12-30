@@ -65,6 +65,13 @@ class NutritionApiTest {
     }
 
     @Test
+    fun `yemekler Turk alfabesine gore siralanir`() {
+        val names = t.get("/api/foods", "sira@ornek.com").body.map { it["name"].asText() }
+        val firstLetters = names.map { it.lowercase(java.util.Locale.forLanguageTag("tr-TR")).first() }.distinct()
+        assertEquals(firstLetters.sortedBy { "abcçdefgğhıijklmnoöpqrsştuüvwxyz".indexOf(it) }, firstLetters)
+    }
+
+    @Test
     fun `formul bilinen ornegi verir ve alt sinirin altina inmez`() {
         val s = NutritionMath.suggest("male", 30, BigDecimal(180), BigDecimal(80), "lose", "medium")
         // 10*80 + 6.25*180 - 5*30 + 5 = 1780; x1.55 = 2759; x0.85 = 2345
