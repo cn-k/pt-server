@@ -47,7 +47,12 @@ import java.time.ZoneOffset
 /** Testlerde zamanı ileri almak için. */
 class MutableClock(var now: Instant = Instant.now()) : Clock() {
     override fun getZone(): ZoneId = ZoneOffset.UTC
-    override fun withZone(zone: ZoneId?): Clock = this
+    /** Saat dilimi korunur; yoksa "bugün" gece 00:00-03:00 arasında UTC'ye göre bir gün geride kalır. */
+    override fun withZone(zone: ZoneId): Clock = object : Clock() {
+        override fun getZone(): ZoneId = zone
+        override fun withZone(other: ZoneId): Clock = this@MutableClock.withZone(other)
+        override fun instant(): Instant = now
+    }
     override fun instant(): Instant = now
 }
 
