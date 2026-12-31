@@ -173,6 +173,8 @@ class ApiServer(
         }
 
         publicPages.register(app)
+        // Davet linkini oturumsuz açan kişi hocanın adını görsün; `/api` dışında olduğu için oturum istemez.
+        app.get("/public/invites/{code}") { ctx -> ctx.json(invites.preview(ctx.pathParam("code"))) }
 
         app.get("/health") { ctx ->
             dsl.selectOne().fetch()

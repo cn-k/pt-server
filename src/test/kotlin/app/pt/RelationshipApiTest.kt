@@ -91,6 +91,24 @@ class RelationshipApiTest {
     }
 
     @Test
+    fun `davet kodunun hocasi oturumsuz gorunur, kod kullanilinca ad verilmez`() {
+        val code = t.createInvite("onizleme-hoca@ornek.com").body["code"].asText()
+        val preview = t.get("/public/invites/${code.lowercase()}", null)
+        assertEquals(200, preview.status)
+        assertEquals("Hoca onizleme-hoca", preview.body["trainerName"].asText())
+        assertEquals(1, preview.body.size())
+
+        assertEquals(404, t.get("/public/invites/ZZZZZZ", null).status)
+        assertEquals(400, t.get("/public/invites/abc", null).status)
+
+        t.post("/api/invites/accept", "onizleme-ogrenci@ornek.com", mapOf("code" to code))
+        val used = t.get("/public/invites/$code", null)
+        assertEquals(409, used.status)
+        assertEquals("invite_used", used.body["error"]["code"].asText())
+        assertTrue(used.body["trainerName"] == null)
+    }
+
+    @Test
     fun `hoca kendi davet kodunu kullanamaz`() {
         val code = t.createInvite("hoca2@ornek.com").body["code"].asText()
         assertEquals(400, t.post("/api/invites/accept", "hoca2@ornek.com", mapOf("code" to code)).status)

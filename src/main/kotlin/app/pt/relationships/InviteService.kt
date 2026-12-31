@@ -6,8 +6,10 @@ import app.pt.api.conflict
 import app.pt.api.notFound
 import app.pt.api.sqlStateOrNull
 import app.pt.db.generated.Tables.INVITES
+import app.pt.db.generated.tables.records.InvitesRecord
 import app.pt.gyms.GymLinks
 import app.pt.db.generated.Tables.RELATIONSHIPS
+import app.pt.db.generated.Tables.USERS
 import app.pt.users.User
 import app.pt.users.requireCanInvite
 import org.jooq.DSLContext
@@ -18,6 +20,9 @@ import java.time.OffsetDateTime
 import java.util.UUID
 
 data class InviteView(val code: String, val link: String, val expiresAt: OffsetDateTime)
+
+/** Davet ekranında kabul etmeden önce gösterilen bilgi; oturum gerekmez, bu yüzden yalnızca ad döner. */
+data class InvitePreview(val trainerName: String)
 
 data class AcceptInviteRequest(val code: String?)
 
@@ -53,17 +58,26 @@ class InviteService(
         error("Davet kodu üretilemedi")
     }
 
+    /** Kodun sahibi hocanın adı. Kullanılmış ya da süresi dolmuş kodda ad verilmez, `accept` ile aynı hata döner. */
+    fun preview(rawCode: String): InvitePreview {
+        val code = normalize(rawCode)
+        val invite = dsl.selectFrom(INVITES).where(INVITES.CODE.eq(code)).fetchOne()
+            ?: throw notFound("Davet kodu bulunamadı")
+        requireUsable(invite)
+        val name = dsl.select(USERS.DISPLAY_NAME).from(USERS).where(USERS.ID.eq(invite.trainerId)).fetchOne(USERS.DISPLAY_NAME)
+            ?: throw notFound("Davet kodu bulunamadı")
+        return InvitePreview(name)
+    }
+
     fun accept(me: User, body: AcceptInviteRequest): RelationshipView {
-        val code = body.code?.trim()?.uppercase()?.takeIf { it.length == CODE_LENGTH }
-            ?: throw badRequest("invalid_code", "Davet kodu $CODE_LENGTH karakter olmalı")
+        val code = normalize(body.code)
 
         val relationshipId = dsl.transactionResult { cfg ->
             val tx = cfg.dsl()
             GymLinks.lock(tx)
             val invite = tx.selectFrom(INVITES).where(INVITES.CODE.eq(code)).forUpdate().fetchOne()
                 ?: throw notFound("Davet kodu bulunamadı")
-            if (invite.usedAt != null) throw conflict("invite_used", "Bu davet kodu zaten kullanılmış")
-            if (invite.expiresAt.isBefore(OffsetDateTime.now())) throw conflict("invite_expired", "Bu davet kodunun süresi dolmuş")
+            requireUsable(invite)
             if (invite.trainerId == me.id) throw badRequest("self_relationship", "Kendi davet kodunuzu kullanamazsınız")
 
             GymLinks.requireCanBeStudent(tx, me.id)
@@ -109,6 +123,14 @@ class InviteService(
             id
         }
         return relationships.get(me, relationshipId)
+    }
+
+    private fun normalize(code: String?): String = code?.trim()?.uppercase()?.takeIf { it.length == CODE_LENGTH }
+        ?: throw badRequest("invalid_code", "Davet kodu $CODE_LENGTH karakter olmalı")
+
+    private fun requireUsable(invite: InvitesRecord) {
+        if (invite.usedAt != null) throw conflict("invite_used", "Bu davet kodu zaten kullanılmış")
+        if (invite.expiresAt.isBefore(OffsetDateTime.now())) throw conflict("invite_expired", "Bu davet kodunun süresi dolmuş")
     }
 
     private fun newCode(): String = (1..CODE_LENGTH).map { ALPHABET[random.nextInt(ALPHABET.length)] }.joinToString("")

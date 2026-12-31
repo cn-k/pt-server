@@ -41,6 +41,7 @@ class PublicPagesTest {
         val privacy = get("/privacy")
         assertEquals(200, privacy.statusCode())
         assertTrue(privacy.body().contains("Hangi verileri işliyoruz?"))
+        assertTrue(privacy.body().contains("beslenme bilgileri"))
         assertTrue(get("/delete-account").body().contains("Hesabımı sil"))
         val invite = get("/invite/abc234")
         assertEquals(200, invite.statusCode())

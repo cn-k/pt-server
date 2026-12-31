@@ -78,7 +78,8 @@ class PublicPages(private val info: PublicInfo) {
             <h2>Uygulamaya erişemiyorsanız</h2>
             <p>Hesabınızla kayıtlı e-posta adresinden $mail adresine "Hesabımı sil" yazan bir e-posta gönderin.</p>
             <h2>Ne silinir, ne kalır?</h2>
-            <p>E-posta, telefon, doğum tarihi, cinsiyet, vücut ölçümleriniz ve sağlık formunuz (PAR-Q+) silinir; aktif çalışmalarınız sona erer.
+            <p>E-posta, telefon, doğum tarihi, cinsiyet, boy, vücut ölçümleriniz, sağlık formunuz (PAR-Q+), beslenme bilgileriniz,
+            kendi antrenmanlarınız ve hocalarınızın sizin için tuttuğu notlar silinir; aktif çalışmalarınız sona erer.
             Birlikte çalıştığınız kişinin geçmiş ders ve paket kayıtlarının bozulmaması için adınız bu kayıtlarda "(hesap silindi)" ekiyle kalır.
             Aynı e-postayla yeniden kayıt olursanız boş, yeni bir hesapla başlarsınız.</p>
             <p>Ayrıntılar için <a href="/privacy">gizlilik politikasına</a> bakın.</p>
