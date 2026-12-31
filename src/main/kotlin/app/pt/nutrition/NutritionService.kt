@@ -165,7 +165,7 @@ class NutritionService(
                 active && profile.healthRisk -> "health"
                 else -> null
             },
-            target = if (active) targetView(user, profile) else null,
+            target = if (active) targetView(user, profile)?.let { if (trainerDecides(dsl, profile, it.setBy == "trainer")) it.copy(weightChangeKg = null) else it } else null,
             suggestion = if (active) currentSuggestion(user, profile) else null,
             trainers = trainersOf(me.id),
             relationshipId = profile?.takeIf { active }?.let { followingRelationship(dsl, it)?.id },
@@ -294,9 +294,9 @@ class NutritionService(
         return overview(me)
     }
 
-    /** Kilo değişse de hedefi aynı bırakır; soru yeni bir değişikliğe kadar çıkmaz. */
+    /** Kilo değişse de hedefi aynı bırakır; soru yeni bir değişikliğe kadar çıkmaz. Hocanın hedefini, takip eden hoca varken yalnızca hoca bırakır. */
     fun keepTarget(me: User): NutritionOverview {
-        keep(me.id, setBy = me.id)
+        keep(me.id) { tx, target -> profileOf(tx, me.id)?.let { !trainerDecides(tx, it, target.setBy != me.id) } == true }
         return overview(me)
     }
 
@@ -453,7 +453,8 @@ class NutritionService(
         val rel = requireTrainer(me, relationshipId)
         requireTrainerTargets()
         followedProfile(dsl, rel) ?: throw notFollowing()
-        keep(rel.studentId, setBy = me.id)
+        // Hedefi önceki hoca koymuş olabilir.
+        keep(rel.studentId) { _, target -> target.setBy != rel.studentId }
         return forTrainer(me, relationshipId, DEFAULT_DAYS)
     }
 
@@ -670,11 +671,15 @@ class NutritionService(
         tx.executeInsert(record)
     }
 
-    private fun keep(userId: UUID, setBy: UUID) {
+    /** Kilo değişince "hedef güncellensin mi" sorusu: hocanın koyduğu hedefte takip eden hocaya, öyle bir hoca yoksa öğrenciye sorulur. */
+    private fun trainerDecides(tx: DSLContext, profile: NutritionProfilesRecord, setByTrainer: Boolean): Boolean =
+        setByTrainer && trainerTargets && followingRelationship(tx, profile) != null
+
+    private fun keep(userId: UUID, allowed: (DSLContext, NutritionTargetsRecord) -> Boolean) {
         dsl.transaction { cfg ->
             val tx = cfg.dsl()
             lockUser(tx, userId)
-            val target = openTarget(tx, userId)?.takeIf { it.setBy == setBy } ?: throw notFound("Hedef bulunamadı")
+            val target = openTarget(tx, userId)?.takeIf { allowed(tx, it) } ?: throw notFound("Hedef bulunamadı")
             latestWeight(tx, userId)?.let { target.weightKg = it.weightKg }
             target.store()
         }

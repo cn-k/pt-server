@@ -218,6 +218,36 @@ class NutritionApiTest {
     }
 
     @Test
+    fun `eski hocanin hedefi yeni hocada ve hocasiz ogrencide de ayni birakilabilir`() {
+        val s = student()
+        val (trainer, rel) = connect(s)
+        val (other, otherRel) = connect(s)
+        fun change() = t.get("/api/nutrition", s).body["target"]["weightChangeKg"]
+        fun weigh(kg: Int) = t.post("/api/nutrition/weight", s, mapOf("weightKg" to kg))
+        t.put("/api/nutrition", s, setup + ("relationshipId" to rel))
+        assertEquals(200, t.put("/api/relationships/$rel/nutrition/target", trainer, mapOf("kcal" to 2100, "proteinG" to 140)).status)
+
+        // Takip eden hoca varken soru hocaya sorulur, öğrenciye değil; öğrenci hocanın yerine yanıtlayamaz.
+        weigh(76)
+        assertTrue(change().isNull)
+        assertEquals(404, t.post("/api/nutrition/target/keep", s).status)
+
+        t.put("/api/nutrition/sharing", s, mapOf("relationshipId" to otherRel))
+        val url = "/api/relationships/$otherRel/nutrition"
+        assertEquals(-4, t.get(url, other).body["target"]["weightChangeKg"].asInt())
+        val kept = t.post("$url/target/keep", other)
+        assertEquals(200, kept.status, kept.body.toString())
+        assertTrue(kept.body["target"]["weightChangeKg"].isNull)
+
+        // Takip eden hoca kalmayınca soru öğrenciye geçer.
+        t.post("/api/relationships/$otherRel/end", s)
+        weigh(72)
+        assertEquals(-4, change().asInt())
+        assertEquals(200, t.post("/api/nutrition/target/keep", s).status)
+        assertTrue(change().isNull)
+    }
+
+    @Test
     fun `hedef elle degistirilir, karbonhidrat kalan kaloridir`() {
         val s = student()
         val (trainer, rel) = connect(s)
